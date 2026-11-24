@@ -1,0 +1,425 @@
+import makeWASocket, {
+  useMultiFileAuthState,
+  DisconnectReason,
+  downloadMediaMessage,
+} from '@whiskeysockets/baileys';
+import qrcode from 'qrcode-terminal';
+import qrcodeLib from 'qrcode';
+import sharp from 'sharp';
+import fs from 'node:fs';
+import Pino from 'pino';
+
+const AUTH_DIR = './auth-sticker';
+const TMP_DIR = './tmp-sticker';
+const LOCK_FILE = './.sticker-bot.lock';
+const MAX_STICKER_BYTES = 900 * 1024;
+const START_TIME = Date.now();
+const VERSION = '2.0';
+
+const QUOTES = [
+  'Hidup itu bukan soal seberapa kuat kamu bertahan, tapi seberapa indah kamu menikmati perjalanan. ✨',
+  'Jangan takut gagal, takutlah pada saat kamu berhenti mencoba. 💪',
+  'Setiap hari adalah kesempatan baru untuk jadi versi terbaik dirimu. 🌅',
+  'Bahagia itu sederhana: cukup bersyukur atas apa yang ada. 🙏',
+  'Kerja keras hari ini adalah investasi untuk masa depan yang lebih baik. 🚀',
+  'Jangan bandingkan dirimu dengan orang lain, bandingkan dengan dirimu kemarin. 📈',
+  'Senyum adalah sedekah termurah yang paling berharga. 😊',
+  'Mimpi tidak akan jadi kenyataan kalau kamu tidak bangun dan mengejarnya. 🎯',
+  'Kesuksesan bukan akhir, kegagalan bukan kematian — yang penting keberanian untuk melanjutkan. 🔥',
+  'Waktu adalah aset paling berharga; gunakan dengan bijak. ⏳',
+  'Keberhasilan adalah jumlah dari usaha kecil yang diulang setiap hari. 🌱',
+  'Jangan tunggu motivasi datang, mulai dulu nanti motivasi menyusul. ⚡',
+];
+
+const JOKES = [
+  'Kenapa programmer selalu bawa payung? Karena ada kemungkinan hujan bug. 🐛',
+  'Apa bedanya kopi dan kode? Kopi bikin melek, kode bikin pusing. ☕',
+  'Kenapa komputer ga bisa main gitar? Karena dia cuma punya keyboard. 🎸',
+  'Apa yang dilakukan WiFi kalau lagi sedih? Dia disconnect. 📶',
+  'Kenapa matematika sedih? Karena dia punya banyak masalah. ➗',
+  'Kenapa ghosting itu jahat? Karena dia ga kasih error message. 👻',
+  'Apa yang dilakukan server kalau capek? Dia restart. 🔄',
+  'Kenapa bug ga pernah sendirian? Karena dia selalu bawa teman-temannya. 🐞',
+  'Apa bedanya deadline dan diet? Dua-duanya sering dilanggar. 📅',
+  'Kenapa programmer ga suka alam? Karena di luar ga ada Ctrl+Z. 🌳',
+  'Apa bedanya typo dan bug? Typo bikin malu, bug bikin pusing. 🤯',
+  'Kenapa WiFi disebut WiFi? Karena kalau disebut Hiii, orang ga konek. 😂',
+];
+
+const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
+─────────────────────
+
+📌 *CARA PAKAI*
+• Reply foto → ketik *.s*
+• Kirim foto + caption *.s*
+• *.s <link gambar>*
+
+🎨 *MODE STIKER*
+• *.s* — pertahankan isi (default)
+• *.s pad* / *.s fit* — padding transparan
+• *.s crop* / *.s cover* — potong penuh 512×512
+
+💬 *FUN & INFO*
+• *.menu* / *.help* — menu ini
+• *.ping* — cek bot hidup
+• *.quote* — quote random
+• *.joke* — joke random
+• *.info* — info bot
+• *.owner* — info pemilik
+
+🧮 *TOOLS*
+• *.calc <expr>* — kalkulator
+• *.qr <teks>* — generate QR code
+• *.wiki <kata>* — ringkasan Wikipedia ID
+• *.cuaca <kota>* — cuaca sekarang
+
+💡 *TIPS*
+• Format output: WebP 512×512 (stiker WA)
+• Auto-compress kalau >900KB
+• Tidak respon di grup/broadcast (hanya chat pribadi)
+• Rate limit: 8 cmd / 15 detik per user
+
+─────────────────────
+ dibuat dengan ❤️ by Hermes`;
+
+fs.mkdirSync(TMP_DIR, { recursive: true });
+
+// ---------- lock single instance ----------
+if (fs.existsSync(LOCK_FILE)) {
+  const pid = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim());
+  let alive = false;
+  try { process.kill(pid, 0); alive = true; } catch { alive = false; }
+  if (alive) {
+    console.error(`bot sudah jalan (pid ${pid}). matikan dulu: taskkill /F /PID ${pid}`);
+    process.exit(1);
+  }
+  fs.unlinkSync(LOCK_FILE);
+}
+fs.writeFileSync(LOCK_FILE, String(process.pid));
+const cleanup = () => { try { fs.unlinkSync(LOCK_FILE); } catch {} };
+process.on('exit', cleanup);
+process.on('SIGINT', () => { cleanup(); process.exit(0); });
+process.on('SIGTERM', () => { cleanup(); process.exit(0); });
+
+// ---------- rate limit per user ----------
+const rateMap = new Map();
+function rateLimited(jid) {
+  const now = Date.now();
+  const entry = rateMap.get(jid);
+  if (!entry || now > entry.reset) {
+    rateMap.set(jid, { count: 1, reset: now + 15000 });
+    return false;
+  }
+  entry.count++;
+  if (entry.count > 8) return true;
+  return false;
+}
+
+// ---------- sticker ----------
+async function makeSticker(buffer, mode = 'pad') {
+  const base = sharp(buffer, { failOn: 'none' }).rotate();
+  const fit = mode === 'pad' ? 'contain' : 'cover';
+  const bg = mode === 'pad' ? { r: 0, g: 0, b: 0, alpha: 0 } : { r: 0, g: 0, b: 0, alpha: 1 };
+  let quality = 80;
+  let out = await base
+    .clone()
+    .resize(512, 512, { fit, position: 'centre', background: bg })
+    .webp({ quality })
+    .toBuffer();
+
+  while (out.length > MAX_STICKER_BYTES && quality > 30) {
+    quality -= 15;
+    out = await base
+      .clone()
+      .resize(512, 512, { fit, position: 'centre', background: bg })
+      .webp({ quality })
+      .toBuffer();
+  }
+  return out;
+}
+
+function buildMediaTarget(msg) {
+  const m = msg.message || {};
+  if (m.imageMessage) return { target: msg, type: 'image' };
+  if (m.stickerMessage) return { target: msg, type: 'sticker' };
+
+  const q = m.extendedTextMessage?.contextInfo;
+  const quoted = q?.quotedMessage;
+  if (quoted?.imageMessage || quoted?.stickerMessage) {
+    return {
+      type: quoted.imageMessage ? 'image' : 'sticker',
+      target: {
+        key: {
+          remoteJid: msg.key.remoteJid,
+          id: q.stanzaId,
+          participant: q.participant,
+          fromMe: false,
+        },
+        message: quoted,
+      },
+    };
+  }
+  return null;
+}
+
+async function fetchUrlImage(url) {
+  const res = await fetch(url, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`url balas ${res.status}`);
+  const ct = res.headers.get('content-type') || '';
+  if (!/image|octet-stream/i.test(ct)) throw new Error(`bukan gambar (${ct || 'unknown'})`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// ---------- safe calculator ----------
+function safeCalc(expr) {
+  if (!/^[0-9+\-*/().\s]+$/.test(expr)) throw new Error('ekspresi tidak valid');
+  const fn = new Function(`return (${expr});`);
+  const r = fn();
+  if (!Number.isFinite(r)) throw new Error('hasil tidak valid');
+  return r;
+}
+
+// ---------- wikipedia ID summary ----------
+async function wikiSummary(query) {
+  const title = encodeURIComponent(query.trim().replace(/\s+/g, '_'));
+  const url = `https://id.wikipedia.org/api/rest_v1/page/summary/${title}`;
+  const res = await fetch(url, { headers: { 'User-Agent': 'StickerBot/2.0' } });
+  if (!res.ok) throw new Error('artikel tidak ditemukan');
+  const j = await res.json();
+  const extract = (j.extract || '').slice(0, 600);
+  if (!extract) throw new Error('ringkasan kosong');
+  return { title: j.title, extract, url: j.content_urls?.desktop?.page };
+}
+
+// ---------- weather (open-meteo, no key) ----------
+async function weather(city) {
+  const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=id&format=json`);
+  const geo = await geoRes.json();
+  if (!geo.results || !geo.results.length) throw new Error('kota tidak ditemukan');
+  const { latitude, longitude, name, country } = geo.results[0];
+  const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current_weather=true`);
+  const w = await wRes.json();
+  const cw = w.current_weather;
+  if (!cw) throw new Error('data cuaca kosong');
+  const codeMap = {
+    0: 'Cerah ☀️', 1: 'Cerah berawan ⛅', 2: 'Berawan ☁️', 3: 'Mendung ☁️',
+    45: 'Kabut 🌫️', 48: 'Kabut beku 🌫️', 51: 'Gerimis 🌦️', 53: 'Gerimis 🌦️',
+    55: 'Gerimis lebat 🌧️', 61: 'Hujan 🌧️', 63: 'Hujan 🌧️', 65: 'Hujan lebat 🌧️',
+    71: 'Salju 🌨️', 73: 'Salju 🌨️', 75: 'Salju lebat 🌨️', 80: 'Hujan lokal 🌦️',
+    81: 'Hujan lokal 🌦️', 82: 'Hujan lebat lokal ⛈️', 95: 'Badai petir ⛈️',
+    96: 'Badai petir + hujan es ⛈️', 99: 'Badai petir + hujan es ⛈️',
+  };
+  const desc = codeMap[cw.weathercode] || `Kode ${cw.weathercode}`;
+  return { name, country, temp: cw.temperature, wind: cw.windspeed, desc };
+}
+
+// ---------- koneksi ----------
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  const sock = makeWASocket({
+    auth: state,
+    printQRInTerminal: false,
+    logger: Pino({ level: 'silent' }),
+    browser: ['MyLife Sticker', 'Chrome', '1.0.0'],
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
+    if (qr) {
+      console.log('\n=== SCAN QR (WhatsApp > Perangkat tertaut) ===');
+      qrcode.generate(qr, { small: true });
+    }
+    if (connection === 'open') {
+      console.log(`[ok] bot aktif sebagai ${sock.user?.id || '?'}`);
+      console.log('[ok] kirim .menu untuk daftar fitur');
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      if (code === DisconnectReason.loggedOut) {
+        console.log('[x] logout. hapus folder auth-sticker lalu jalankan ulang untuk scan QR.');
+        cleanup();
+        process.exit(1);
+      }
+      if (code === DisconnectReason.connectionReplaced) {
+        console.log('[x] sesi dipakai proses lain (conflict). pastikan cuma 1 bot jalan.');
+        cleanup();
+        process.exit(1);
+      }
+      console.log(`[!] koneksi putus (${code ?? '?'}), nyambung ulang 3 detik...`);
+      setTimeout(() => start().catch((e) => console.error('[x] gagal reconnect:', e.message)), 3000);
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+
+    for (const msg of messages) {
+      try {
+        if (!msg.message || msg.key.fromMe) continue;
+
+        const jid = msg.key.remoteJid || '';
+        if (jid === 'status@broadcast') continue;
+        if (jid.endsWith('@g.us')) continue;
+        if (jid.endsWith('@broadcast')) continue;
+
+        const m = msg.message;
+        const caption = m.imageMessage?.caption || m.videoMessage?.caption || '';
+        const text = m.conversation || m.extendedTextMessage?.text || '';
+        const body = (text || caption).trim();
+        const lower = body.toLowerCase();
+
+        // ---------- rate limit ----------
+        if (rateLimited(jid)) {
+          await sock.sendMessage(jid, { text: 'sabar dulu, jangan spam ya (max 8 cmd/15 detik). 🙏' }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- menu ----------
+        if (lower === '.menu' || lower === '.help' || lower === '.start') {
+          await sock.sendMessage(jid, { text: MENU_TEXT }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- ping ----------
+        if (lower === '.ping') {
+          const latency = Date.now() - (msg.messageTimestamp ? msg.messageTimestamp * 1000 : Date.now());
+          await sock.sendMessage(jid, { text: `pong! 🏓\nlatency: ${Math.max(0, latency)} ms` }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- quote ----------
+        if (lower === '.quote') {
+          await sock.sendMessage(jid, { text: `💭 ${QUOTES[Math.floor(Math.random() * QUOTES.length)]}` }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- joke ----------
+        if (lower === '.joke') {
+          await sock.sendMessage(jid, { text: `😂 ${JOKES[Math.floor(Math.random() * JOKES.length)]}` }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- info ----------
+        if (lower === '.info') {
+          const uptime = Math.floor((Date.now() - START_TIME) / 1000);
+          const h = Math.floor(uptime / 3600);
+          const mn = Math.floor((uptime % 3600) / 60);
+          const s = uptime % 60;
+          const txt = `🤖 *INFO BOT*\n─────────────\nVersi: ${VERSION}\nUptime: ${h}j ${mn}m ${s}s\nFitur: stiker, menu, ping, quote, joke, calc, qr, wiki, cuaca, info, owner\nMode: chat pribadi saja`;
+          await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- owner ----------
+        if (lower === '.owner') {
+          await sock.sendMessage(jid, { text: '👤 *PEMILIK BOT*\n─────────────\nNama: Jonas Alexandro Leorohi\nBot ini dibuat untuk kebutuhan pribadi.\nHubungi langsung untuk kerja sama / request fitur. 🤝' }, { quoted: msg });
+          continue;
+        }
+
+        // ---------- calc ----------
+        if (lower.startsWith('.calc ')) {
+          const expr = body.slice(6).trim();
+          try {
+            const r = safeCalc(expr);
+            await sock.sendMessage(jid, { text: `🧮 ${expr} = *${r}*` }, { quoted: msg });
+          } catch (e) {
+            await sock.sendMessage(jid, { text: `gagal hitung: ${e.message}\ncontoh: .calc 2+2*3` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- qr ----------
+        if (lower.startsWith('.qr ')) {
+          const qrText = body.slice(4).trim();
+          if (!qrText) {
+            await sock.sendMessage(jid, { text: 'usage: .qr <teks>\ncontoh: .qr https://example.com' }, { quoted: msg });
+            continue;
+          }
+          try {
+            const buf = await qrcodeLib.toBuffer(qrText, { type: 'png', width: 512, margin: 2 });
+            await sock.sendMessage(jid, { image: buf, caption: `QR: ${qrText.slice(0, 80)}` }, { quoted: msg });
+          } catch (e) {
+            await sock.sendMessage(jid, { text: `gagal generate QR: ${e.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- wiki ----------
+        if (lower.startsWith('.wiki ')) {
+          const q = body.slice(6).trim();
+          if (!q) { await sock.sendMessage(jid, { text: 'usage: .wiki <kata>\ncontoh: .wiki Jakarta' }, { quoted: msg }); continue; }
+          try {
+            const r = await wikiSummary(q);
+            const txt = `📖 *${r.title}*\n─────────────\n${r.extract}${r.url ? `\n\n🔗 ${r.url}` : ''}`;
+            await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+          } catch (e) {
+            await sock.sendMessage(jid, { text: `gagal wiki: ${e.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- cuaca ----------
+        if (lower.startsWith('.cuaca ') || lower.startsWith('.weather ')) {
+          const city = body.split(/\s+/).slice(1).join(' ');
+          if (!city) { await sock.sendMessage(jid, { text: 'usage: .cuaca <kota>\ncontoh: .cuaca Jakarta' }, { quoted: msg }); continue; }
+          try {
+            const r = await weather(city);
+            const txt = `🌤️ *CUACA ${r.name.toUpperCase()}, ${r.country}*\n─────────────\n${r.desc}\n🌡️ Suhu: ${r.temp}°C\n💨 Angin: ${r.wind} km/h`;
+            await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+          } catch (e) {
+            await sock.sendMessage(jid, { text: `gagal cuaca: ${e.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- sticker ----------
+        const isCmd = lower === '.s' || lower.startsWith('.s ') || lower === '.sticker' || lower.startsWith('.sticker ');
+        if (!isCmd) continue;
+
+        // mode: .s pad (default, pertahankan isi) | .s crop (potong penuh)
+        let mode = 'pad';
+        const parts = body.split(/\s+/);
+        if (parts[1] === 'crop' || parts[1] === 'cover') mode = 'cover';
+        else if (parts[1] === 'pad' || parts[1] === 'fit') mode = 'pad';
+
+        const media = buildMediaTarget(msg);
+        let buffer = null;
+
+        if (media) {
+          buffer = await downloadMediaMessage(media.target, 'buffer', {}, {
+            logger: Pino({ level: 'silent' }),
+            reuploadRequest: sock.updateMediaMessage,
+          });
+        } else {
+          const url = parts.find((p) => /^https?:\/\//i.test(p));
+          if (url) buffer = await fetchUrlImage(url);
+        }
+
+        if (!buffer || !buffer.length) {
+          await sock.sendMessage(jid, {
+            text: 'cara pakai:\n• reply foto lalu kirim .s\n• kirim foto dengan caption .s\n• .s <link gambar>\n• .s (default: pertahankan isi, padding transparan) / .s crop (potong penuh)',
+          }, { quoted: msg });
+          continue;
+        }
+
+        const sticker = await makeSticker(buffer, mode);
+        await sock.sendMessage(jid, { sticker }, { quoted: msg });
+        console.log(`[ok] stiker terkirim ke ${jid.split('@')[0]} (${Math.round(sticker.length / 1024)} KB)`);
+      } catch (e) {
+        console.error('[x] gagal proses:', e.message);
+        try {
+          await sock.sendMessage(msg.key.remoteJid, { text: `gagal: ${e.message}` }, { quoted: msg });
+        } catch {}
+      }
+    }
+  });
+}
+
+start().catch((e) => {
+  console.error('[x] gagal start:', e.message);
+  cleanup();
+  process.exit(1);
+});

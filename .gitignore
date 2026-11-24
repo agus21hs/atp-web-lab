@@ -1,0 +1,7 @@
+node_modules/
+auth-sticker/
+tmp-sticker/
+.sticker-bot.lock
+sticker-bot.log
+.env
+*.log
