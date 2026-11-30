@@ -56,6 +56,14 @@ Dua skrip tanpa koneksi WhatsApp:
 - `test-sa.mjs` — cek struktur protobuf (field 134 & 210), pastikan stiker/teks biasa tidak rusak, dan pipeline ffmpeg (video→WebP animasi, video/audio→Opus, foto→WebP).
 - `test-send.mjs` — jalankan `prepareWAMessageMedia` + `relayMessage` palsu, lalu periksa hasil encode-nya benar-benar berisi audio di dalam stiker.
 
+Tes live (pakai sesi asli, **matikan bot dulu** karena pakai `auth-sticker/` yang sama):
+
+```bash
+node test-live2.mjs
+```
+
+Kirim teks, stiker biasa, stiker audio, dan stiker audio tanpa tambalan proto ke chat bot sendiri, lalu cetak ACK dari server WhatsApp. Berguna untuk memastikan server tidak menolak field baru.
+
 ## Catatan
 
 - Hanya melayani chat pribadi; grup, broadcast, dan status diabaikan.
