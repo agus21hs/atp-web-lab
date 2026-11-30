@@ -323,20 +323,30 @@ async function start() {
         if (jid.endsWith('@broadcast')) continue;
 
         const m = msg.message;
-        if (m.__audioSticker) {
-          const inner = m.__audioSticker.message?.stickerMessage || {};
-          const au = inner.audioMessage || {};
-          console.log('[dump] stiker audio masuk:', JSON.stringify({
-            stickerKeys: Object.keys(inner),
-            animated: inner.isAnimated, w: inner.width, h: inner.height,
-            fileLength: inner.fileLength, directPath: !!inner.directPath,
-            audio: {
-              keys: Object.keys(au),
-              mimetype: au.mimetype, ptt: au.PTT ?? au.ptt,
-              seconds: au.seconds, waveform: au.waveform?.length,
-              fileLength: au.fileLength, directPath: !!au.directPath,
-            },
-          }));
+        // ---------- diagnosis: struktur stiker (audio) yang masuk ----------
+        {
+          const inner134 = m.__audioSticker?.message;
+          const sm = inner134?.stickerMessage || m.stickerMessage;
+          if (m.__audioSticker || sm?.audioMessage) {
+            const au = sm?.audioMessage || {};
+            console.log('[dump] stiker audio masuk:', JSON.stringify({
+              topFields: m.__fields,
+              topKeys: Object.keys(m),
+              wrapped: !!m.__audioSticker,
+              inner134Keys: inner134 ? Object.keys(inner134) : null,
+              smFields: sm?.__fields,
+              smKeys: sm ? Object.keys(sm) : null,
+              animated: sm?.isAnimated, w: sm?.width, h: sm?.height,
+              fileLength: sm?.fileLength, directPath: !!sm?.directPath,
+              audio: {
+                keys: Object.keys(au),
+                mimetype: au.mimetype, ptt: au.PTT ?? au.ptt,
+                seconds: au.seconds, waveform: au.waveform?.length,
+                fileLength: au.fileLength, directPath: !!au.directPath,
+                mediaKey: au.mediaKey?.length,
+              },
+            }));
+          }
         }
         const caption = m.imageMessage?.caption || m.videoMessage?.caption || '';
         const text = m.conversation || m.extendedTextMessage?.text || '';
