@@ -2,19 +2,25 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   downloadMediaMessage,
+  prepareWAMessageMedia,
+  proto,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import qrcodeLib from 'qrcode';
 import sharp from 'sharp';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import Pino from 'pino';
+import { createAudioSticker } from './lib/audio-sticker.js';
 
 const AUTH_DIR = './auth-sticker';
 const TMP_DIR = './tmp-sticker';
 const LOCK_FILE = './.sticker-bot.lock';
 const MAX_STICKER_BYTES = 900 * 1024;
 const START_TIME = Date.now();
-const VERSION = '2.0';
+const VERSION = '2.1';
+const SA_TTL_MS = 120 * 1000;
+const SA_MAX_AUDIO_SEC = 30;
 
 const QUOTES = [
   'Hidup itu bukan soal seberapa kuat kamu bertahan, tapi seberapa indah kamu menikmati perjalanan. ✨',
@@ -58,6 +64,11 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 • *.s* — pertahankan isi (default)
 • *.s pad* / *.s fit* — padding transparan
 • *.s crop* / *.s cover* — potong penuh 512×512
+
+🔊 *STIKER BER-AUDIO*
+• *.sa* — reply video → stiker gerak + suara asli
+• *.sa* — reply foto → kirim voice note → stiker bersuara
+• *.sa cancel* — batalkan sesi foto
 
 💬 *FUN & INFO*
 • *.menu* / *.help* — menu ini
@@ -115,6 +126,9 @@ function rateLimited(jid) {
   return false;
 }
 
+// ---------- sesi stiker audio (foto nunggu audio) ----------
+const saSessions = new Map(); // jid -> { webp: Buffer, ts: number }
+
 // ---------- sticker ----------
 async function makeSticker(buffer, mode = 'pad') {
   const base = sharp(buffer, { failOn: 'none' }).rotate();
@@ -136,6 +150,49 @@ async function makeSticker(buffer, mode = 'pad') {
       .toBuffer();
   }
   return out;
+}
+
+// ---------- stiker ber-audio (modul terpisah, protobuf di-patch di sana) ----------
+const SA = createAudioSticker({
+  proto,
+  prepareWAMessageMedia,
+  downloadMediaMessage,
+  logger: Pino({ level: 'silent' }),
+  tmpDir: TMP_DIR,
+  maxStickerBytes: MAX_STICKER_BYTES,
+  maxAudioSec: SA_MAX_AUDIO_SEC,
+});
+const { collectMedia, imageToStickerWebp, videoToStickerWebp, audioToOpus, sendAudioSticker, ffprobeJson, tmpFile } = SA;
+
+const SA_USAGE = `🎵 *STIKER BER-AUDIO (.sa)*
+─────────────
+• reply *video* + *.sa* → stiker gerak + suara asli video
+• reply *foto* + *.sa* → lalu kirim voice note / audio (maks 2 menit) → jadi stiker bersuara
+• *.sa cancel* — batalkan sesi foto
+
+Audio dipotong maks ${SA_MAX_AUDIO_SEC} detik, stiker 512×512.`;
+
+// gabungkan audio baru dengan foto yang sudah disimpan di sesi
+async function mergeAudioWithSession(sock, jid, audioTarget, session) {
+  const tmpPaths = [];
+  try {
+    const buf = await downloadMediaMessage(audioTarget, 'buffer', {}, {
+      logger: Pino({ level: 'silent' }),
+      reuploadRequest: sock.updateMediaMessage,
+    });
+    const inPath = tmpFile('bin');
+    tmpPaths.push(inPath);
+    await fsp.writeFile(inPath, buf);
+
+    const { buffer: opus, path: oPath } = await audioToOpus(inPath);
+    tmpPaths.push(oPath);
+
+    await sendAudioSticker(sock, jid, session.webp, opus);
+    saSessions.delete(jid);
+    return { size: session.webp.length, audio: opus.length };
+  } finally {
+    for (const p of tmpPaths) fsp.unlink(p).catch(() => {});
+  }
 }
 
 function buildMediaTarget(msg) {
@@ -277,6 +334,25 @@ async function start() {
           continue;
         }
 
+        // ---------- lanjutan .sa: audio untuk foto yang sudah dikirim ----------
+        {
+          const sess = saSessions.get(jid);
+          if (sess && Date.now() - sess.ts > SA_TTL_MS) saSessions.delete(jid);
+          const active = saSessions.get(jid);
+          if (active && !lower.startsWith('.sa')) {
+            const mm = collectMedia(msg);
+            if (mm && mm.kind === 'audio') {
+              try {
+                const r = await mergeAudioWithSession(sock, jid, mm.target, active);
+                console.log(`[ok] stiker audio (foto+audio) ke ${jid.split('@')[0]} ${Math.round(r.size / 1024)}KB`);
+              } catch (e) {
+                await sock.sendMessage(jid, { text: `gagal bikin stiker audio: ${e.message}` }, { quoted: msg });
+              }
+              continue;
+            }
+          }
+        }
+
         // ---------- menu ----------
         if (lower === '.menu' || lower === '.help' || lower === '.start') {
           await sock.sendMessage(jid, { text: MENU_TEXT }, { quoted: msg });
@@ -308,7 +384,7 @@ async function start() {
           const h = Math.floor(uptime / 3600);
           const mn = Math.floor((uptime % 3600) / 60);
           const s = uptime % 60;
-          const txt = `🤖 *INFO BOT*\n─────────────\nVersi: ${VERSION}\nUptime: ${h}j ${mn}m ${s}s\nFitur: stiker, menu, ping, quote, joke, calc, qr, wiki, cuaca, info, owner\nMode: chat pribadi saja`;
+          const txt = `🤖 *INFO BOT*\n─────────────\nVersi: ${VERSION}\nUptime: ${h}j ${mn}m ${s}s\nFitur: stiker, stiker audio (.sa), menu, ping, quote, joke, calc, qr, wiki, cuaca, info, owner\nMode: chat pribadi saja`;
           await sock.sendMessage(jid, { text: txt }, { quoted: msg });
           continue;
         }
@@ -373,6 +449,77 @@ async function start() {
             await sock.sendMessage(jid, { text: `gagal cuaca: ${e.message}` }, { quoted: msg });
           }
           continue;
+        }
+
+        // ---------- .sa : stiker ber-audio ----------
+        const isSA = lower === '.sa' || lower.startsWith('.sa ');
+        if (isSA) {
+          const arg = body.trim().split(/\s+/)[1]?.toLowerCase() || '';
+          if (arg === 'cancel' || arg === 'batal') {
+            saSessions.delete(jid);
+            await sock.sendMessage(jid, { text: 'ok, sesi stiker audio dibatalkan. 👍' }, { quoted: msg });
+            continue;
+          }
+
+          const media = collectMedia(msg);
+          if (!media) {
+            await sock.sendMessage(jid, { text: SA_USAGE }, { quoted: msg });
+            continue;
+          }
+
+          const tmpPaths = [];
+          const t0 = Date.now();
+          try {
+            if (media.kind === 'image' || media.kind === 'sticker') {
+              const buf = await downloadMediaMessage(media.target, 'buffer', {}, {
+                logger: Pino({ level: 'silent' }),
+                reuploadRequest: sock.updateMediaMessage,
+              });
+              const webp = media.kind === 'image' ? await imageToStickerWebp(buf) : buf;
+              saSessions.set(jid, { webp, ts: Date.now() });
+              await sock.sendMessage(jid, {
+                text: '🖼️ gambar disimpan. sekarang kirim *voice note* / *audio* (boleh sambil reply) dalam 2 menit, nanti langsung jadi stiker bersuara 🎵\n\nbatal: *.sa cancel*',
+              }, { quoted: msg });
+              continue;
+            }
+
+            if (media.kind === 'audio') {
+              await sock.sendMessage(jid, { text: 'kirim / reply *foto* dengan caption *.sa* dulu ya, baru kirim audionya. 🖼️' }, { quoted: msg });
+              continue;
+            }
+
+            if (media.kind === 'video') {
+              const vBuf = await downloadMediaMessage(media.target, 'buffer', {}, {
+                logger: Pino({ level: 'silent' }),
+                reuploadRequest: sock.updateMediaMessage,
+              });
+              const vPath = tmpFile('mp4');
+              tmpPaths.push(vPath);
+              await fsp.writeFile(vPath, vBuf);
+
+              const info = await ffprobeJson(vPath);
+              const hasAudio = !!info?.streams?.some((s) => s.codec_type === 'audio');
+              if (!hasAudio) {
+                await sock.sendMessage(jid, { text: '⚠️ video ini nggak ada suaranya, jadi nggak bisa jadi stiker audio. pakai *.s* untuk stiker biasa.' }, { quoted: msg });
+                continue;
+              }
+
+              const dur = Math.max(1, Math.min(SA_MAX_AUDIO_SEC, Math.round(Number(info?.format?.duration || 6))));
+              const { buffer: webp, path: wPath } = await videoToStickerWebp(vPath);
+              tmpPaths.push(wPath);
+              const { buffer: opus, path: oPath } = await audioToOpus(vPath, dur);
+              tmpPaths.push(oPath);
+
+              await sendAudioSticker(sock, jid, webp, opus);
+              console.log(`[ok] stiker audio (video) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
+              continue;
+            }
+          } catch (e) {
+            await sock.sendMessage(jid, { text: `gagal bikin stiker audio: ${e.message}` }, { quoted: msg });
+            continue;
+          } finally {
+            for (const p of tmpPaths) fsp.unlink(p).catch(() => {});
+          }
         }
 
         // ---------- sticker ----------

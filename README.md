@@ -11,6 +11,14 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 - `.s <url>` — bikin stiker langsung dari link gambar
 - Output WebP 512×512, auto-compress turun kualitas bertahap kalau hasil >900KB
 
+**Stiker ber-audio (`.sa`)**
+- Reply **video** + `.sa` — stiker gerak (WebP animasi) + suara asli video
+- Reply **foto** + `.sa` — foto disimpan dulu, lalu kirim voice note / audio (maks 2 menit) → jadi stiker bersuara
+- `.sa cancel` — batalkan sesi foto
+- Audio dikonversi ke Opus mono 48 kHz, dipotong maks 30 detik
+
+Cara kerjanya: WhatsApp menyimpan audio stiker di `StickerMessage.audioMessage` (field 210) dan membungkusnya sebagai `Message.audioStickerMessage` (field 134, `FutureProofMessage`). Dua field ini belum ada di protobuf Baileys, jadi encoder protobuf-nya ditambal saat runtime di `lib/audio-sticker.js` — `node_modules` tidak disentuh.
+
 **Menu & info**
 - `.menu` / `.help` / `.start` — daftar fitur
 - `.ping` — cek bot hidup
@@ -35,6 +43,18 @@ node sticker-bot.js
 ```
 
 Scan QR yang muncul lewat WhatsApp di nomor bot (Setelan → Perangkat tertaut → Tautkan perangkat). Sesi tersimpan di `auth-sticker/`.
+
+Butuh `ffmpeg` + `ffprobe` di PATH untuk fitur `.sa` (konversi WebP animasi dan audio Opus).
+
+## Tes
+
+```bash
+npm test
+```
+
+Dua skrip tanpa koneksi WhatsApp:
+- `test-sa.mjs` — cek struktur protobuf (field 134 & 210), pastikan stiker/teks biasa tidak rusak, dan pipeline ffmpeg (video→WebP animasi, video/audio→Opus, foto→WebP).
+- `test-send.mjs` — jalankan `prepareWAMessageMedia` + `relayMessage` palsu, lalu periksa hasil encode-nya benar-benar berisi audio di dalam stiker.
 
 ## Catatan
 
