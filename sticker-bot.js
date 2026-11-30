@@ -323,6 +323,14 @@ async function start() {
         if (jid.endsWith('@broadcast')) continue;
 
         const m = msg.message;
+        // log semua pesan masuk (ringkas) — biar kelihatan tipe & field mentahnya
+        try {
+          const kind = Object.keys(m).filter((k) => k !== '__fields' && k !== '__audioSticker').join(',') || '?';
+          const smf = m.stickerMessage?.__fields || m.__audioSticker?.message?.stickerMessage?.__fields;
+          console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''}`);
+        } catch {
+          /* log jangan sampai ganggu handler */
+        }
         // ---------- diagnosis: struktur stiker (audio) yang masuk ----------
         {
           const inner134 = m.__audioSticker?.message;
