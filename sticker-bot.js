@@ -292,6 +292,7 @@ async function start() {
     if (connection === 'open') {
       console.log(`[ok] bot aktif sebagai ${sock.user?.id || '?'}`);
       console.log('[ok] kirim .menu untuk daftar fitur');
+      console.log('[ok] pembaca payload stiker audio aktif');
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -327,7 +328,7 @@ async function start() {
         try {
           const kind = Object.keys(m).filter((k) => k !== '__fields' && k !== '__audioSticker').join(',') || '?';
           const smf = m.stickerMessage?.__fields || m.__audioSticker?.message?.stickerMessage?.__fields;
-          console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''} raw=${m.__rawHex || '-'}`);
+          console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''} raw=${m.__raw ? `len=${m.__raw.length} ${m.__raw.subarray(0, 96).toString('hex')}` : '-'}`);
         } catch {
           /* log jangan sampai ganggu handler */
         }
