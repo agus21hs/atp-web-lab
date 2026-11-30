@@ -323,6 +323,21 @@ async function start() {
         if (jid.endsWith('@broadcast')) continue;
 
         const m = msg.message;
+        if (m.__audioSticker) {
+          const inner = m.__audioSticker.message?.stickerMessage || {};
+          const au = inner.audioMessage || {};
+          console.log('[dump] stiker audio masuk:', JSON.stringify({
+            stickerKeys: Object.keys(inner),
+            animated: inner.isAnimated, w: inner.width, h: inner.height,
+            fileLength: inner.fileLength, directPath: !!inner.directPath,
+            audio: {
+              keys: Object.keys(au),
+              mimetype: au.mimetype, ptt: au.PTT ?? au.ptt,
+              seconds: au.seconds, waveform: au.waveform?.length,
+              fileLength: au.fileLength, directPath: !!au.directPath,
+            },
+          }));
+        }
         const caption = m.imageMessage?.caption || m.videoMessage?.caption || '';
         const text = m.conversation || m.extendedTextMessage?.text || '';
         const body = (text || caption).trim();
@@ -510,8 +525,19 @@ async function start() {
               const { buffer: opus, path: oPath, seconds } = await audioToOpus(vPath, dur);
               tmpPaths.push(oPath);
 
-              await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true });
-              console.log(`[ok] stiker audio (video) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
+              const variants = arg === 'test' ? ['A', 'B', 'C'] : ['A'];
+              for (const v of variants) {
+                if (variants.length > 1) {
+                  await sock.sendMessage(jid, { text: `🔬 tes varian *${v}* ↓` }, { quoted: msg });
+                }
+                await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true, variant: v });
+                console.log(`[ok] stiker audio (video, varian ${v}) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
+              }
+              await sock.sendMessage(jid, {
+                text: variants.length > 1
+                  ? 'selesai 3 varian. kabarin mana yang muncul ya 🙏'
+                  : '✅ stiker audio dikirim',
+              }, { quoted: msg });
               continue;
             }
           } catch (e) {
