@@ -327,7 +327,7 @@ async function start() {
         try {
           const kind = Object.keys(m).filter((k) => k !== '__fields' && k !== '__audioSticker').join(',') || '?';
           const smf = m.stickerMessage?.__fields || m.__audioSticker?.message?.stickerMessage?.__fields;
-          console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''}`);
+          console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''} raw=${m.__rawHex || '-'}`);
         } catch {
           /* log jangan sampai ganggu handler */
         }
@@ -354,6 +354,7 @@ async function start() {
                 mediaKey: au.mediaKey?.length,
               },
             }));
+            await sock.sendMessage(jid, { text: '🔍 stiker kebaca, struktur tersimpan. makasih' }, { quoted: msg });
           }
         }
         const caption = m.imageMessage?.caption || m.videoMessage?.caption || '';
