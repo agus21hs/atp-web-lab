@@ -68,13 +68,12 @@ const run = async (name, text, fn) => {
   await new Promise((r) => setTimeout(r, 1200));
 };
 
-await run('Z-kontrol', '🔬 Z = stiker biasa (kontrol)', () => sock.sendMessage(target, { sticker: webp.buffer }));
-await run('D-tanpa-134', '🔬 D = stiker + audio, tanpa pembungkus 134', () =>
+await run('A-134-ptt', '🔊 A = audio di field 26 + ptt + waveform', () =>
+  SA.sendAudioSticker(sock, target, webp.buffer, opus.buffer, { seconds: opus.seconds, isAnimated: true, variant: 'A' }));
+await run('B-134-noptt', '🔊 B = audio di field 26, tanpa ptt/waveform', () =>
+  SA.sendAudioSticker(sock, target, webp.buffer, opus.buffer, { seconds: opus.seconds, isAnimated: true, variant: 'B' }));
+await run('D-tanpa-134', '🔊 D = audio di field 26, tanpa pembungkus 134', () =>
   SA.sendAudioSticker(sock, target, webp.buffer, opus.buffer, { seconds: opus.seconds, isAnimated: true, variant: 'D' }));
-await run('E-26-dan-134', '🔬 E = field 26 DAN field 134 sekaligus', () =>
-  SA.sendAudioSticker(sock, target, webp.buffer, opus.buffer, { seconds: opus.seconds, isAnimated: true, variant: 'E' }));
-await run('F-minimal', '🔬 F = pembungkus 134, payload minimal', () =>
-  SA.sendAudioSticker(sock, target, webp.buffer, opus.buffer, { seconds: opus.seconds, variant: 'F' }));
 
 console.log('tunggu ACK 20 detik...');
 await new Promise((r) => setTimeout(r, 20000));

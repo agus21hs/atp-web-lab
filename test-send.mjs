@@ -62,7 +62,7 @@ ok('stickerMessage.isAnimated (video)', content.stickerMessage?.isAnimated === t
 console.log('\n[3] hasil encode = yang dikirim ke server WA');
 const bytes = proto.Message.encode(content).finish();
 ok('ada field 134', bytes.includes(Buffer.from([0xb2, 0x08])), `${bytes.length} byte`);
-ok('ada field 210', bytes.includes(Buffer.from([0x92, 0x0d])));
+ok('ada field 26 (audio di StickerMessage)', bytes.includes(Buffer.from([0xd2, 0x01])));
 
 // pastikan bisa dibaca balik sebagai struktur yang benar
 const r = Reader.create(bytes);
@@ -80,6 +80,22 @@ const fpm = proto.Message.FutureProofMessage.decode(bytes.subarray(f134.start, f
 const sm = fpm.message?.stickerMessage;
 ok('sticker terbaca dari hasil encode', !!sm, `fileLength=${sm?.fileLength}`);
 ok('stiker hasil encode berupa webp', String(sm?.mimetype).includes('webp'), String(sm?.mimetype));
+// field 26 = oneof audio: harus bisa dibaca balik sebagai AudioMessage
+{
+  const st = Reader.create(bytes.subarray(f134.start, f134.start + f134.len));
+  let audio = null;
+  try {
+    const inner = proto.Message.FutureProofMessage.decode(bytes.subarray(f134.start, f134.start + f134.len)).message;
+    const smBuf = proto.Message.StickerMessage.encode(inner.stickerMessage).finish();
+    const rr = Reader.create(smBuf);
+    while (rr.pos < rr.len) {
+      const tag = rr.uint32(); const f = tag >>> 3; const w = tag & 7;
+      if (w === 2) { const len = rr.uint32(); if (f === 26) audio = proto.Message.AudioMessage.decode(rr, len); else rr.pos += len; }
+      else if (w === 0) rr.uint64(); else break;
+    }
+  } catch { /* diabaikan */ }
+  ok('audio (field 26) terbaca balik', !!audio && audio.mimetype === content.stickerMessage.audioMessage.mimetype, audio ? `${audio.mimetype} ${audio.seconds}s` : 'tidak ada');
+}
 
 fs.rmSync(vid, { force: true });
 fs.rmSync(webp.path, { force: true });
