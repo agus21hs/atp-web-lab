@@ -17,7 +17,9 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 - `.sa cancel` — batalkan sesi foto
 - Audio dikonversi ke Opus mono 48 kHz, dipotong maks 30 detik
 
-Cara kerjanya: WhatsApp menyimpan audio stiker di `StickerMessage.audioMessage` (field 210) dan membungkusnya sebagai `Message.audioStickerMessage` (field 134, `FutureProofMessage`). Dua field ini belum ada di protobuf Baileys, jadi encoder protobuf-nya ditambal saat runtime di `lib/audio-sticker.js` — `node_modules` tidak disentuh.
+Cara kerjanya: WhatsApp menyimpan audio stiker di `StickerMessage.audioMessage` — **field 26**, di dalam `oneof audio` — lalu membungkusnya sebagai `Message.audioStickerMessage` (field 134, `FutureProofMessage`). Dua field ini belum ada di protobuf Baileys, jadi encoder protobuf-nya ditambal saat runtime di `lib/audio-sticker.js` — `node_modules` tidak disentuh.
+
+Catatan penting soal nomor field: `210` itu *tag* protobuf (26 << 3 | 2), bukan nomor field. Kalau ditulis sebagai `uint32(210<<3|2)` audionya masuk ke field 210 yang tidak dikenal client — stiker tetap muncul tapi tanpa ikon suara. Yang benar `uint32(210)` = field 26.
 
 **Menu & info**
 - `.menu` / `.help` / `.start` — daftar fitur

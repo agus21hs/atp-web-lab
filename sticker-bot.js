@@ -326,6 +326,7 @@ async function start() {
         const m = msg.message;
         // log semua pesan masuk (ringkas) — biar kelihatan tipe & field mentahnya
         try {
+          if (!process.env.SA_DEBUG) throw 0; // log detail cuma saat diagnosis
           const kind = Object.keys(m).filter((k) => k !== '__fields' && k !== '__audioSticker').join(',') || '?';
           const smf = m.stickerMessage?.__fields || m.__audioSticker?.message?.stickerMessage?.__fields;
           console.log(`[in] ${jid} ${kind} top=[${(m.__fields || []).join(' ')}]${smf ? ` sm=[${smf.join(' ')}]` : ''} raw=${m.__raw ? `len=${m.__raw.length} ${m.__raw.subarray(0, 96).toString('hex')}` : '-'}`);
@@ -545,19 +546,9 @@ async function start() {
               const { buffer: opus, path: oPath, seconds } = await audioToOpus(vPath, dur);
               tmpPaths.push(oPath);
 
-              const variants = arg === 'test' ? ['A', 'B', 'C'] : ['A'];
-              for (const v of variants) {
-                if (variants.length > 1) {
-                  await sock.sendMessage(jid, { text: `🔬 tes varian *${v}* ↓` }, { quoted: msg });
-                }
-                await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true, variant: v });
-                console.log(`[ok] stiker audio (video, varian ${v}) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
-              }
-              await sock.sendMessage(jid, {
-                text: variants.length > 1
-                  ? 'selesai 3 varian. kabarin mana yang muncul ya 🙏'
-                  : '✅ stiker audio dikirim',
-              }, { quoted: msg });
+              await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true });
+              console.log(`[ok] stiker audio (video) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
+              await sock.sendMessage(jid, { text: '✅ stiker audio dikirim' }, { quoted: msg });
               continue;
             }
           } catch (e) {
