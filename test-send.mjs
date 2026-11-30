@@ -55,6 +55,9 @@ ok('audioMessage nempel di stickerMessage', !!content.stickerMessage?.audioMessa
 ok('audioMessage punya mediaKey 32 byte', content.stickerMessage?.audioMessage?.mediaKey?.length === 32);
 ok('audioMessage punya directPath hasil upload', !!content.stickerMessage?.audioMessage?.directPath, String(content.stickerMessage?.audioMessage?.directPath));
 ok('audioMessage ptt', content.stickerMessage?.audioMessage?.ptt === true, String(content.stickerMessage?.audioMessage?.ptt));
+ok('audioMessage waveform 64 titik', content.stickerMessage?.audioMessage?.waveform?.length === 64, `${content.stickerMessage?.audioMessage?.waveform?.length} titik`);
+ok('audioMessage seconds terisi', Number(content.stickerMessage?.audioMessage?.seconds) >= 1, `${content.stickerMessage?.audioMessage?.seconds} detik`);
+ok('stickerMessage.isAnimated (video)', content.stickerMessage?.isAnimated === true, String(content.stickerMessage?.isAnimated));
 
 console.log('\n[3] hasil encode = yang dikirim ke server WA');
 const bytes = proto.Message.encode(content).finish();

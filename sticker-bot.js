@@ -184,10 +184,10 @@ async function mergeAudioWithSession(sock, jid, audioTarget, session) {
     tmpPaths.push(inPath);
     await fsp.writeFile(inPath, buf);
 
-    const { buffer: opus, path: oPath } = await audioToOpus(inPath);
+    const { buffer: opus, path: oPath, seconds } = await audioToOpus(inPath);
     tmpPaths.push(oPath);
 
-    await sendAudioSticker(sock, jid, session.webp, opus);
+    await sendAudioSticker(sock, jid, session.webp, opus, { seconds, isAnimated: false });
     saSessions.delete(jid);
     return { size: session.webp.length, audio: opus.length };
   } finally {
@@ -507,10 +507,10 @@ async function start() {
               const dur = Math.max(1, Math.min(SA_MAX_AUDIO_SEC, Math.round(Number(info?.format?.duration || 6))));
               const { buffer: webp, path: wPath } = await videoToStickerWebp(vPath);
               tmpPaths.push(wPath);
-              const { buffer: opus, path: oPath } = await audioToOpus(vPath, dur);
+              const { buffer: opus, path: oPath, seconds } = await audioToOpus(vPath, dur);
               tmpPaths.push(oPath);
 
-              await sendAudioSticker(sock, jid, webp, opus);
+              await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true });
               console.log(`[ok] stiker audio (video) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
               continue;
             }
