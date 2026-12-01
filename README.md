@@ -15,7 +15,8 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 
 Reply foto atau video lalu kirim `.hd`:
 
-- **Foto** → Real-ESRGAN (model `realesrgan-x4plus`, jalan di GPU lewat Vulkan) naik 2x kalau sisi terpanjang < 1600px. Foto yang sudah besar cuma dipertegas tanpa diperbesar, dan hasil selalu dibatasi maks 3000px.
+- **Foto** → sisi terpanjang < 1600px: Real-ESRGAN (model `realesrgan-x4plus`, GPU lewat Vulkan) naik 2x, hasil dibatasi maks 3000px. Foto yang sudah ≥ 1600px **tidak** dilewatkan AI (input AI bakal dikecilkan dulu, detail aslinya malah hilang) — cuma dipertegas dengan lanczos + unsharp, ukurannya dipertahankan, tidak pernah dikecilkan.
+- Real-ESRGAN selalu dipanggil dengan `-s 4` lalu dikecilkan sendiri pakai sharp/lanczos. Jalur `-s 2` di `realesrgan-ncnn-vulkan` menghasilkan blok warna teracak di driver NVIDIA tertentu (RTX 3050 kena).
 - **Video** → ffmpeg: denoise `hqdn3d`, upscale lanczos ke 720p (kalau di bawah 720p) atau 1080p (kalau 720–1080p), unsharp, encode ulang `libx264 crf 19` + audio AAC 192k. Video di atas 1080p nggak diperbesar, cuma di-denoise + di-sharpen.
 - Batas: video maks 120 detik, file maks 100MB, satu proses per chat.
 - Hasil dikirim sebagai **dokumen** (bukan foto/video biasa) supaya WhatsApp nggak mengompres ulang.

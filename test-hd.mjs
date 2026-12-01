@@ -32,6 +32,16 @@ async function sharpness(buf, w, h) {
   return sum2 / n - mean * mean;
 }
 
+// korelasi struktur: hasil AI yang blok-nya teracak bakal jatuh drastis di sini
+async function corr(aBuf, bBuf, side = 256) {
+  const grab = async (b) => sharp(b).resize(side, side, { fit: 'fill' }).greyscale().raw().toBuffer();
+  const [a, b] = await Promise.all([grab(aBuf), grab(bBuf)]);
+  const n = a.length;
+  let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+  for (let i = 0; i < n; i++) { sa += a[i]; sb += b[i]; saa += a[i] * a[i]; sbb += b[i] * b[i]; sab += a[i] * b[i]; }
+  return (n * sab - sa * sb) / Math.sqrt((n * saa - sa * sa) * (n * sbb - sb * sb));
+}
+
 // ---------- 1. rencana skala ----------
 ok('foto 800x600 -> naik 2x', pickPhotoPlan(800, 600).scale === 2 && pickPhotoPlan(800, 600).upscale);
 ok('foto 2000x1500 -> nggak di-upscale', pickPhotoPlan(2000, 1500).scale === 1 && !pickPhotoPlan(2000, 1500).upscale);
@@ -54,12 +64,15 @@ ok('foto: resolusi naik 2x', photo.width === 800 && photo.height === 600, `${pho
 ok('foto: lebih tajam dari aslinya', (await sharpness(photo.buffer, 400, 300)) > before * 1.2,
   `${before.toFixed(1)} -> ${(await sharpness(photo.buffer, 400, 300)).toFixed(1)}`);
 ok('foto: hasil jpeg valid', (await sharp(photo.buffer).metadata()).format === 'jpeg');
+const corrAi = await corr(srcBuf, photo.buffer);
+ok('foto: struktur masih sama kayak aslinya (bukan blok teracak)', corrAi >= 0.9, `corr ${corrAi.toFixed(3)}`);
 ok('foto: ukuran file wajar (<8MB)', photo.buffer.length < 8 * 1024 * 1024, `${Math.round(photo.buffer.length / 1024)}KB`);
 
 // ---------- 3. foto: fallback ffmpeg kalau binary nggak ada ----------
 const hdFallback = createHd({ esrganPath: './tools/nggak-ada.exe', log: () => {} });
 const photoFb = await hdFallback.enhancePhoto(srcPhoto);
-ok('foto fallback: metode ffmpeg', photoFb.method === 'ffmpeg');
+ok('foto fallback: metode sharp', photoFb.method === 'sharp', photoFb.method);
+ok('foto fallback: struktur masih sama', (await corr(srcBuf, photoFb.buffer)) >= 0.9, `corr ${(await corr(srcBuf, photoFb.buffer)).toFixed(3)}`);
 ok('foto fallback: tetap 2x', photoFb.width === 800, `${photoFb.width}x${photoFb.height}`);
 ok('foto fallback: tetap lebih tajam', (await sharpness(photoFb.buffer, 400, 300)) > before, `${before.toFixed(1)} -> ${(await sharpness(photoFb.buffer, 400, 300)).toFixed(1)}`);
 
@@ -68,6 +81,8 @@ const bigIn = './tmp-sticker/hd-big.jpg';
 await exec('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1800x1200:duration=1', '-frames:v', '1', '-q:v', '4', bigIn]);
 const big = await hdFallback.enhancePhoto(bigIn);
 ok('foto 1800px: nggak diperbesar', big.width === 1800, `${big.width}x${big.height}`);
+ok('foto 1800px: nggak lewat AI (detail asli dijaga)', big.method === 'sharp', big.method);
+ok('foto 1800px: nggak dikecilin', big.width === 1800 && big.height === 1200);
 ok('foto 1800px: tetap dipertegas', (await sharpness(big.buffer)) > (await sharpness(await fsp.readFile(bigIn))));
 
 // ---------- 5. video ----------
@@ -93,6 +108,24 @@ const vidHd = await hd.enhanceVideo('./tmp-sticker/hd-720.mp4').catch(async () =
 });
 ok('video 720p: dinaikkan ke 1080p', vidHd.height === 1080, `${vidHd.height}`);
 
+// ---------- 4b. foto HP besar nggak boleh menyusut ----------
+const phoneIn = './tmp-sticker/hd-phone.jpg';
+await exec('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=2000x2600:duration=1', '-frames:v', '1', '-q:v', '4', phoneIn]);
+const phone = await hd.enhancePhoto(phoneIn);
+ok('foto HP 2000x2600: ukuran asli dipertahankan', phone.width === 2000 && phone.height === 2600, `${phone.width}x${phone.height}`);
+
+// ---------- 5b. regresi: realesrgan selalu -s 4 ----------
+const calls = [];
+const hdMock = createHd({
+  esrganPath: process.execPath, // file-nya ada, jadi dianggap "available"
+  run: async (cmd, args) => { calls.push({ cmd, args }); throw new Error('mock stop'); },
+  log: () => {},
+});
+await hdMock.enhancePhoto(srcPhoto);
+const esrCall = calls.find((c) => c.args && c.args.includes('realesrgan-x4plus'));
+ok('realesrgan dipanggil dengan -s 4 (bukan -s 2)', !!esrCall && esrCall.args[esrCall.args.indexOf('-s') + 1] === '4',
+  esrCall ? `-s ${esrCall.args[esrCall.args.indexOf('-s') + 1]}` : 'nggak kepanggil');
+
 // ---------- 6. batas durasi ----------
 const old = LIMITS.maxVideoSeconds;
 LIMITS.maxVideoSeconds = 1;
@@ -100,6 +133,6 @@ const tooLong = await hd.enhanceVideo(srcVideo).then(() => null).catch((e) => e.
 LIMITS.maxVideoSeconds = old;
 ok('video kepanjangan ditolak dengan pesan jelas', /kepanjangan/.test(tooLong || ''), tooLong || 'tidak error');
 
-for (const f of [srcPhoto, bigIn, srcVideo, probeOut, './tmp-sticker/hd-720.mp4']) await fsp.unlink(f).catch(() => {});
+for (const f of [srcPhoto, bigIn, phoneIn, srcVideo, probeOut, './tmp-sticker/hd-720.mp4']) await fsp.unlink(f).catch(() => {});
 console.log(`\nhasil: ${pass} lulus, ${fail} gagal`);
 if (fail) process.exit(1);
