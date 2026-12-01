@@ -5,9 +5,7 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { proto, prepareWAMessageMedia } from '@whiskeysockets/baileys';
 import { createAudioSticker } from './lib/audio-sticker.js';
-import {
-  buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand, cleanEmojis, webpSize,
-} from './lib/sticker-exif.js';
+import { buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand, cleanEmojis, webpSize, hasStickerMeta, resolveStickerMeta } from './lib/sticker-exif.js';
 
 const exec = promisify(execFile);
 const SA = createAudioSticker({
@@ -182,5 +180,23 @@ for (const f of variantFiles) await fsp.unlink(f).catch(() => {});
 await fsp.unlink(src).catch(() => {});
 await fsp.unlink(anim.path).catch(() => {});
 await fsp.unlink('./tmp-sticker/anim-check.webp').catch(() => {});
+// ---------- author doang (tanpa nama pack) harus tetap nempel ----------
+ok('author doang dianggap metadata', hasStickerMeta({ author: 'xndr bot' }) === true);
+ok('objek kosong nggak dianggap metadata', hasStickerMeta({}) === false && hasStickerMeta(null) === false);
+ok('emoji doang dianggap metadata', hasStickerMeta({ emojis: ['😹'] }) === true);
+const onlyAuthor = resolveStickerMeta({ author: 'xndr bot' });
+ok('author doang: pack pakai default', onlyAuthor.pack === 'Stiker Vio', onlyAuthor.pack);
+ok('author doang: author kebawa', onlyAuthor.author === 'xndr bot');
+{
+  const exif = buildStickerExif(onlyAuthor);
+  const json = JSON.parse(exif.subarray(22).toString('utf-8'));
+  ok('author doang: publisher ada di JSON EXIF', json['sticker-pack-publisher'] === 'xndr bot', JSON.stringify(json));
+  ok('author doang: pack name tetap terisi', json['sticker-pack-name'] === 'Stiker Vio');
+  const webp = await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 20, g: 180, b: 120, alpha: 1 } } }).webp().toBuffer();
+  const named = setWebpExif(webp, exif);
+  const back = readStickerExif(named);
+  ok('author doang: kebaca balik dari webp', back?.['sticker-pack-publisher'] === 'xndr bot', JSON.stringify(back));
+}
+
 console.log(`\nhasil: ${pass} lulus, ${fail} gagal`);
 if (fail) process.exit(1);

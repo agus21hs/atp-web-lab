@@ -16,7 +16,7 @@ import { createAudioSticker } from './lib/audio-sticker.js';
 import { sendDownloadedMedia } from './lib/downloader.js';
 import { buildMediaTarget, mediaSizeHint } from './lib/media-target.js';
 import { createHd, LIMITS as HD_LIMITS } from './lib/hd.js';
-import { buildStickerExif, setWebpExif, cleanName, parseNameCommand } from './lib/sticker-exif.js';
+import { buildStickerExif, setWebpExif, cleanName, parseNameCommand, hasStickerMeta, resolveStickerMeta } from './lib/sticker-exif.js';
 
 const AUTH_DIR = './auth-sticker';
 const TMP_DIR = './tmp-sticker';
@@ -244,10 +244,10 @@ function saveNames() {
 // tempel nama pack ke webp (foto maupun video). kalau gagal, stiker tetap dikirim.
 function applyStickerName(buf, jid) {
   const meta = stickerNames[jid];
-  if (!meta?.pack && !meta?.emojis?.length) return buf;
+  if (!hasStickerMeta(meta)) return buf;
   try {
-    // emoji doang tanpa nama tetap jalan: pakai nama default biar metadata-nya sah
-    return setWebpExif(buf, buildStickerExif({ ...meta, pack: meta.pack || 'Stiker Vio' }));
+    // author/emoji doang tanpa nama pack tetap jalan: pakai nama default biar metadata-nya sah
+    return setWebpExif(buf, buildStickerExif(resolveStickerMeta(meta)));
   } catch (e) {
     console.error('[!] exif nama gagal:', e.message);
     return buf;
