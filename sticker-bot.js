@@ -14,6 +14,7 @@ import fsp from 'node:fs/promises';
 import Pino from 'pino';
 import { createAudioSticker } from './lib/audio-sticker.js';
 import { sendDownloadedMedia } from './lib/downloader.js';
+import { buildMediaTarget, mediaSizeHint } from './lib/media-target.js';
 
 const AUTH_DIR = './auth-sticker';
 const TMP_DIR = './tmp-sticker';
@@ -23,6 +24,7 @@ const START_TIME = Date.now();
 const VERSION = '2.1';
 const SA_TTL_MS = 120 * 1000;
 const SA_MAX_AUDIO_SEC = 30;
+const MAX_VIDEO_BYTES = 64 * 1024 * 1024; // video yang mau dijadikan stiker
 
 const QUOTES = [
   'Hidup itu bukan soal seberapa kuat kamu bertahan, tapi seberapa indah kamu menikmati perjalanan. ✨',
@@ -58,14 +60,15 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 ─────────────────────
 
 📌 *CARA PAKAI*
-• Reply foto → ketik *.s*
-• Kirim foto + caption *.s*
-• *.s <link gambar>*
+• Reply foto/video → ketik *.s*
+• Kirim foto/video + caption *.s*
+• *.s <link gambar/video>*
 
 🎨 *MODE STIKER*
 • *.s* — pertahankan isi (default)
 • *.s pad* / *.s fit* — padding transparan
 • *.s crop* / *.s cover* — potong penuh 512×512
+• video → stiker gerak *tanpa audio* (maks 6 detik)
 
 🔊 *STIKER BER-AUDIO*
 • *.sa* — reply video → stiker gerak + suara asli
@@ -179,6 +182,16 @@ const SA_USAGE = `🎵 *STIKER BER-AUDIO (.sa)*
 
 Audio dipotong maks ${SA_MAX_AUDIO_SEC} detik, stiker 512×512.`;
 
+const S_USAGE = `🎨 *STIKER (.s)*
+─────────────
+• reply *foto* + *.s* → stiker diam
+• reply *video* + *.s* → stiker gerak, *tanpa audio*
+• kirim foto/video + caption *.s*
+• *.s <link gambar/video>*
+• *.s pad* (default, isi utuh) / *.s crop* (potong penuh)
+
+Video dipotong maks 6 detik, maks ${MAX_VIDEO_BYTES / 1048576}MB.`;
+
 const DL_USAGE = `📥 *DOWNLOAD MEDIA*
 ─────────────
 • *.dl <link>* — TikTok, Instagram, Pinterest
@@ -211,36 +224,15 @@ async function mergeAudioWithSession(sock, jid, audioTarget, session) {
   }
 }
 
-function buildMediaTarget(msg) {
-  const m = msg.message || {};
-  if (m.imageMessage) return { target: msg, type: 'image' };
-  if (m.stickerMessage) return { target: msg, type: 'sticker' };
-
-  const q = m.extendedTextMessage?.contextInfo;
-  const quoted = q?.quotedMessage;
-  if (quoted?.imageMessage || quoted?.stickerMessage) {
-    return {
-      type: quoted.imageMessage ? 'image' : 'sticker',
-      target: {
-        key: {
-          remoteJid: msg.key.remoteJid,
-          id: q.stanzaId,
-          participant: q.participant,
-          fromMe: false,
-        },
-        message: quoted,
-      },
-    };
-  }
-  return null;
-}
-
-async function fetchUrlImage(url) {
+// link langsung boleh gambar atau video (mp4/webm/gif)
+async function fetchUrlMedia(url) {
   const res = await fetch(url, { redirect: 'follow' });
   if (!res.ok) throw new Error(`url balas ${res.status}`);
-  const ct = res.headers.get('content-type') || '';
-  if (!/image|octet-stream/i.test(ct)) throw new Error(`bukan gambar (${ct || 'unknown'})`);
-  return Buffer.from(await res.arrayBuffer());
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const isImage = /image/.test(ct) || /octet-stream/.test(ct);
+  const isVideo = /video/.test(ct);
+  if (!isImage && !isVideo) throw new Error(`bukan gambar/video (${ct || 'unknown'})`);
+  return { buffer: Buffer.from(await res.arrayBuffer()), type: isVideo ? 'video' : 'image' };
 }
 
 // ---------- safe calculator ----------
@@ -629,6 +621,16 @@ async function start() {
 
         const media = buildMediaTarget(msg);
         let buffer = null;
+        let mediaType = media?.type || null;
+
+        // tolak video raksasa sebelum diunduh (biar RAM & kuota aman)
+        const sizeHint = media ? mediaSizeHint(media.target) : 0;
+        if (mediaType === 'video' && sizeHint > MAX_VIDEO_BYTES) {
+          await sock.sendMessage(jid, {
+            text: `videonya kegedean (${(sizeHint / 1048576).toFixed(0)}MB, maks ${MAX_VIDEO_BYTES / 1048576}MB). kirim versi lebih pendek ya`,
+          }, { quoted: msg });
+          continue;
+        }
 
         if (media) {
           buffer = await downloadMediaMessage(media.target, 'buffer', {}, {
@@ -637,13 +639,34 @@ async function start() {
           });
         } else {
           const url = parts.find((p) => /^https?:\/\//i.test(p));
-          if (url) buffer = await fetchUrlImage(url);
+          if (url) {
+            const got = await fetchUrlMedia(url);
+            buffer = got.buffer;
+            mediaType = got.type;
+          }
         }
 
         if (!buffer || !buffer.length) {
           await sock.sendMessage(jid, {
-            text: 'cara pakai:\n• reply foto lalu kirim .s\n• kirim foto dengan caption .s\n• .s <link gambar>\n• .s (default: pertahankan isi, padding transparan) / .s crop (potong penuh)',
+            text: S_USAGE,
           }, { quoted: msg });
+          continue;
+        }
+
+        // video -> stiker gerak TANPA audio (frame video aja, audio dibuang)
+        if (mediaType === 'video') {
+          const vPath = tmpFile('mp4');
+          let wPath = null;
+          try {
+            await fsp.writeFile(vPath, buffer);
+            const out = await videoToStickerWebp(vPath);
+            wPath = out.path;
+            await sock.sendMessage(jid, { sticker: out.buffer }, { quoted: msg });
+            console.log(`[ok] stiker video terkirim ke ${jid.split('@')[0]} (${Math.round(out.buffer.length / 1024)} KB, tanpa audio)`);
+          } finally {
+            fsp.unlink(vPath).catch(() => {});
+            if (wPath) fsp.unlink(wPath).catch(() => {});
+          }
           continue;
         }
 

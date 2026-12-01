@@ -5,10 +5,11 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 ## Fitur
 
 **Stiker**
-- `.s` — reply foto / kirim foto dengan caption `.s` (default: isi foto dipertahankan, padding transparan)
+- `.s` — reply **foto atau video** / kirim media dengan caption `.s` (default: isi foto dipertahankan, padding transparan)
+- `.s` pada video → stiker gerak **tanpa audio** (audio dibuang, frame dipotong maks 6 detik, maks 64MB)
 - `.s pad` / `.s fit` — padding transparan, tidak memotong gambar
 - `.s crop` / `.s cover` — penuhi kanvas 512×512 (bagian tepi terpotong)
-- `.s <url>` — bikin stiker langsung dari link gambar
+- `.s <url>` — bikin stiker langsung dari link gambar/video (mp4, webm)
 - Output WebP 512×512, auto-compress turun kualitas bertahap kalau hasil >900KB
 
 **Stiker ber-audio (`.sa`)**
