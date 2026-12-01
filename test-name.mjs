@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { proto, prepareWAMessageMedia } from '@whiskeysockets/baileys';
 import { createAudioSticker } from './lib/audio-sticker.js';
 import {
-  buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand,
+  buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand, cleanEmojis,
 } from './lib/sticker-exif.js';
 
 const exec = promisify(execFile);
@@ -50,6 +50,20 @@ ok('.s reset -> reset', parseNameCommand(['.s', 'reset'])?.action === 'reset');
 ok('.s crop bukan perintah nama', parseNameCommand(['.s', 'crop']) === null);
 ok('.s doang bukan perintah nama', parseNameCommand(['.s']) === null);
 ok('nama panjang dipotong di parser', parseNameCommand(['.s', 'nama', 'y'.repeat(90)])?.value.length === 64);
+
+// ---------- 2c. emoji stiker ----------
+ok('emoji tunggal kebaca', cleanEmojis('😹').join('') === '😹');
+ok('emoji dari kalimat diambil', cleanEmojis('kucing lucu 😹 imut 😻').join('') === '😹😻');
+ok('emoji dobel dibuang', cleanEmojis('😹 😹 😻').length === 2);
+ok('maksimal 3 emoji', cleanEmojis('😹😻😼😽😾').length === 3);
+ok('teks tanpa emoji -> kosong', cleanEmojis('kucing lucu').length === 0);
+ok('emoji keluarga (ZWJ) utuh', cleanEmojis('👨‍👩‍👧').join('') === '👨‍👩‍👧');
+ok('.s emoji 😹 -> set emoji', parseNameCommand(['.s', 'emoji', '😹'])?.action === 'emoji'
+  && parseNameCommand(['.s', 'emoji', '😹'])?.value.join('') === '😹');
+ok('.s emoji tanpa emoji -> value kosong', parseNameCommand(['.s', 'emoji', 'abc'])?.value.length === 0);
+const exifEmoji = buildStickerExif({ pack: 'Pack Emoji', emojis: ['😹', '😻'] });
+ok('emojis masuk ke json EXIF', JSON.stringify(JSON.parse(exifEmoji.subarray(22).toString('utf8')).emojis) === '["😹","😻"]');
+ok('json emoji tetap ditulis benar (UTF-8)', exifEmoji.readUInt32LE(14) === exifEmoji.length - 22);
 
 // ---------- 3. tempel ke webp diam ----------
 const png = await sharp({ create: { width: 300, height: 200, channels: 4, background: { r: 200, g: 40, b: 90, alpha: 1 } } })

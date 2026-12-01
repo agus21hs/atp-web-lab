@@ -74,6 +74,7 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 🏷️ *NAMA STIKER*
 • *.s nama <teks>* — nama pack
 • *.s author <teks>* — nama pembuat
+• *.s emoji 😹 😻* — emoji buat saran stiker
 • *.s nama* — lihat · *.s reset* — hapus
 
 🔊 *STIKER BER-AUDIO*
@@ -196,7 +197,9 @@ const S_USAGE = `🎨 *STIKER (.s)*
 • *.s <link gambar/video>*
 • *.s pad* (default, isi utuh) / *.s crop* (potong penuh)
 • *.s nama <teks>* — kasih nama pack stiker
-• *.s author <teks>* — nama pembuat · *.s reset* — hapus nama
+• *.s author <teks>* — nama pembuat · *.s emoji 😹 😻* — emoji stiker
+• *.s reset* — hapus nama/emoji
+Nama & emoji juga kepakai di *.sa* (stiker bersuara).
 
 Video dipotong maks 6 detik, maks ${MAX_VIDEO_BYTES / 1048576}MB.`;
 
@@ -229,9 +232,10 @@ function saveNames() {
 // tempel nama pack ke webp (foto maupun video). kalau gagal, stiker tetap dikirim.
 function applyStickerName(buf, jid) {
   const meta = stickerNames[jid];
-  if (!meta?.pack) return buf;
+  if (!meta?.pack && !meta?.emojis?.length) return buf;
   try {
-    return setWebpExif(buf, buildStickerExif(meta));
+    // emoji doang tanpa nama tetap jalan: pakai nama default biar metadata-nya sah
+    return setWebpExif(buf, buildStickerExif({ ...meta, pack: meta.pack || 'Stiker Vio' }));
   } catch (e) {
     console.error('[!] exif nama gagal:', e.message);
     return buf;
@@ -242,9 +246,10 @@ const NAME_USAGE = `🏷️ *NAMA STIKER*
 ─────────────
 • *.s nama <teks>* — nama pack (muncul saat stiker disimpan)
 • *.s author <teks>* — nama pembuat (opsional)
+• *.s emoji 😹 😻* — emoji stiker (maks 3, buat saran stiker)
 • *.s nama* — lihat nama aktif
-• *.s reset* — hapus nama
-Nama berlaku untuk stiker berikutnya di chat ini.`;
+• *.s reset* — hapus nama/emoji
+Berlaku untuk stiker berikutnya di chat ini, termasuk *.sa* (stiker bersuara).`;
 
 
 // gabungkan audio baru dengan foto yang sudah disimpan di sesi
@@ -262,7 +267,7 @@ async function mergeAudioWithSession(sock, jid, audioTarget, session) {
     const { buffer: opus, path: oPath, seconds } = await audioToOpus(inPath);
     tmpPaths.push(oPath);
 
-    await sendAudioSticker(sock, jid, session.webp, opus, { seconds, isAnimated: false });
+    await sendAudioSticker(sock, jid, applyStickerName(session.webp, jid), opus, { seconds, isAnimated: false });
     saSessions.delete(jid);
     return { size: session.webp.length, audio: opus.length };
   } finally {
@@ -642,7 +647,7 @@ async function start() {
               const { buffer: opus, path: oPath, seconds } = await audioToOpus(vPath, dur);
               tmpPaths.push(oPath);
 
-              await sendAudioSticker(sock, jid, webp, opus, { seconds, isAnimated: true });
+              await sendAudioSticker(sock, jid, applyStickerName(webp, jid), opus, { seconds, isAnimated: true });
               console.log(`[ok] stiker audio (video) ke ${jid.split('@')[0]} ${Math.round(webp.length / 1024)}KB + audio ${Math.round(opus.length / 1024)}KB dalam ${Date.now() - t0}ms`);
               await sock.sendMessage(jid, { text: '✅ stiker audio dikirim' }, { quoted: msg });
               continue;
@@ -675,7 +680,7 @@ async function start() {
           const line = nameCmd.action === 'authorShow'
             ? (cur?.author ? `✍️ pembuat sekarang: *${cur.author}*` : '✍️ pembuat belum diset — *.s author <teks>*')
             : (cur?.pack
-              ? `🏷️ nama pack sekarang: *${cur.pack}*${cur.author ? `\n✍️ pembuat: *${cur.author}*` : ''}\nubah: *.s nama <teks>* · hapus: *.s reset*`
+              ? `🏷️ nama pack sekarang: *${cur.pack}*${cur.author ? `\n✍️ pembuat: *${cur.author}*` : ''}${cur.emojis?.length ? `\n😹 emoji: ${cur.emojis.join(' ')}` : ''}\nubah: *.s nama <teks>* · *.s emoji 😹* · hapus: *.s reset*`
               : NAME_USAGE);
           await sock.sendMessage(jid, { text: line }, { quoted: msg });
           continue;
@@ -690,6 +695,16 @@ async function start() {
           await sock.sendMessage(jid, {
             text: `🏷️ nama pack diset: *${nameCmd.value}*${hasMediaNow ? '\nmedia di pesan ini langsung gue jadiin stiker ↓' : '\nstiker berikutnya di chat ini pakai nama itu'}`,
           }, { quoted: msg });
+          if (!hasMediaNow) continue;
+        }
+        if (nameCmd?.action === 'emoji') {
+          if (!nameCmd.value.length) {
+            await sock.sendMessage(jid, { text: 'contoh: *.s emoji 😹 😻* (maks 3 emoji, dipakai WhatsApp buat saran stiker)' }, { quoted: msg });
+            continue;
+          }
+          stickerNames[jid] = { ...(stickerNames[jid] || {}), emojis: nameCmd.value };
+          saveNames();
+          await sock.sendMessage(jid, { text: `😹 emoji stiker diset: ${nameCmd.value.join(' ')}` }, { quoted: msg });
           if (!hasMediaNow) continue;
         }
         if (nameCmd?.action === 'author') {

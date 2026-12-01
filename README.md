@@ -14,8 +14,10 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 **Nama stiker** (muncul saat stiker disimpan di WhatsApp):
 - `.s nama <teks>` — set nama pack untuk chat itu (bisa juga `.s pack <teks>` / `.s name <teks>`)
 - `.s author <teks>` — set nama pembuat (opsional)
+- `.s emoji 😹 😻` — emoji stiker (maks 3, dipakai WhatsApp buat saran stiker); kalau nama pack belum diset, otomatis pakai "Stiker Vio"
 - `.s nama` — lihat nama aktif · `.s reset` — hapus
 - Bisa sekaligus: reply foto/video lalu caption `.s nama Kucing Lucu` → nama diset **dan** stiker langsung dibuat
+- Nama & emoji juga berlaku untuk `.sa` (stiker bersuara)
 - Disimpan di `data/sticker-names.json` (gitignored) jadi tetap ada setelah bot restart
 - Ditulis sebagai chunk `EXIF` (TIFF tag `0x5741` "WA", JSON `sticker-pack-name`) — layout yang sama dipakai WhatsApp dan app pembuat stiker
 - Output WebP 512×512, auto-compress turun kualitas bertahap kalau hasil >900KB
