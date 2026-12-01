@@ -3,6 +3,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   prepareWAMessageMedia,
+  fetchLatestBaileysVersion,
   proto,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
@@ -273,7 +274,18 @@ async function weather(city) {
 // ---------- koneksi ----------
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  // Versi protokol WA berubah dari sisi server. Versi lama bikin server menutup
+  // stream dengan 405 (loop "koneksi putus"), jadi ambil versi terbaru tiap start.
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch (e) {
+    console.log('[!] gagal ambil versi WA terbaru, pakai default Baileys:', e.message);
+  }
+  if (version) console.log(`[ok] versi protokol WA: ${version.join('.')}`);
+
   const sock = makeWASocket({
+    version,
     auth: state,
     printQRInTerminal: false,
     logger: Pino({ level: 'silent' }),
