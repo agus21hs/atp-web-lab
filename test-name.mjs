@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { proto, prepareWAMessageMedia } from '@whiskeysockets/baileys';
 import { createAudioSticker } from './lib/audio-sticker.js';
 import {
-  buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand, cleanEmojis,
+  buildStickerExif, readStickerExif, setWebpExif, listChunks, getChunk, cleanName, parseNameCommand, cleanEmojis, webpSize,
 } from './lib/sticker-exif.js';
 
 const exec = promisify(execFile);
@@ -81,7 +81,52 @@ ok('ukuran RIFF benar', named.readUInt32LE(4) === named.length - 8, `${named.rea
 ok('nama terbaca balik', readStickerExif(named)?.['sticker-pack-name'] === 'My Pack');
 const meta = await sharp(named).metadata();
 ok('sharp masih bisa baca webp-nya', meta.format === 'webp' && meta.width === 512 && meta.height === 512, `${meta.format} ${meta.width}x${meta.height}`);
-ok('ukuran cuma nambah sedikit', named.length - staticWebp.length === exif.length + 8 + (exif.length % 2), `+${named.length - staticWebp.length}B`);
+// file "simple format" (tanpa VP8X) harus dapat header VP8X dulu, kalau nggak
+// hasilnya bukan webp valid dan WhatsApp nggak nampilin stikernya sama sekali
+ok('webp simple format dapat header VP8X', chunks[0].fourcc === 'VP8X', chunks.map((c) => c.fourcc).join(','));
+ok('flag EXIF dinyalakan di VP8X', (getChunk(named, 'VP8X')[0] & 0x08) === 0x08, `flag=0x${getChunk(named, 'VP8X')[0].toString(16)}`);
+ok('ukuran kanvas ditulis di VP8X', (() => { const v = getChunk(named, 'VP8X'); return v.readUIntLE(4, 3) + 1 === 512 && v.readUIntLE(7, 3) + 1 === 512; })());
+ok('ukuran cuma nambah sedikit', named.length - staticWebp.length <= exif.length + 8 + (exif.length % 2) + 18, `+${named.length - staticWebp.length}B`);
+
+// ---------- 3b. semua varian webp harus tetap bisa di-decode decoder lain ----------
+const alphaWebp = await sharp({ create: { width: 300, height: 300, channels: 4, background: { r: 200, g: 40, b: 90, alpha: 0.4 } } })
+  .resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp({ quality: 80 }).toBuffer();
+const losslessWebp = await sharp({ create: { width: 200, height: 200, channels: 4, background: { r: 10, g: 200, b: 90, alpha: 0.5 } } })
+  .resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp({ lossless: true }).toBuffer();
+const variants = { opaque: staticWebp, alpha: alphaWebp, lossless: losslessWebp };
+const variantFiles = [];
+for (const [name, buf] of Object.entries(variants)) {
+  const out = setWebpExif(buf, exif);
+  ok(`varian ${name}: diawali VP8X`, listChunks(out)[0].fourcc === 'VP8X', listChunks(out).map((c) => c.fourcc).join(','));
+  ok(`varian ${name}: nama kebaca`, readStickerExif(out)?.['sticker-pack-name'] === 'My Pack');
+  ok(`varian ${name}: ukuran kanvas 512x512`, JSON.stringify([webpSize(out).width, webpSize(out).height]) === '[512,512]');
+  const p = `./tmp-sticker/variant-${name}.webp`;
+  await fsp.mkdir('./tmp-sticker', { recursive: true }).catch(() => {});
+  await fsp.writeFile(p, out);
+  variantFiles.push(p);
+}
+ok('varian alpha: chunk ALPH masih ada', getChunk(setWebpExif(alphaWebp, exif), 'ALPH') !== null);
+
+// decode pakai Pillow (decoder independen — sharp terlalu toleran, pernah lolos padahal file rusak)
+try {
+  const py = `
+from PIL import Image
+import glob
+bad = []
+for f in sorted(glob.glob('tmp-sticker/variant-*.webp')):
+    try:
+        im = Image.open(f); im.load()
+        if im.size != (512, 512): bad.append(f + ' ukuran ' + str(im.size))
+    except Exception as e:
+        bad.append(f + ' ' + type(e).__name__ + ': ' + str(e))
+print(';'.join(bad) if bad else 'semua ok')
+`;
+  await fsp.writeFile('./tmp-sticker/check_variants.py', py);
+  const r = await exec('python', ['./tmp-sticker/check_variants.py']).catch((e) => ({ stdout: 'python error: ' + (e.stdout || e.message) }));
+  ok('Pillow bisa decode semua varian bernama', r.stdout.trim() === 'semua ok', r.stdout.trim());
+} catch (e) {
+  ok('Pillow bisa decode semua varian bernama', false, e.message);
+}
 
 // ---------- 4. ganti nama = tetap satu chunk ----------
 const renamed = setWebpExif(named, buildStickerExif({ pack: 'Pack Baru', author: 'Vio' }));
@@ -116,8 +161,24 @@ ok('nama di webp animasi terbaca', readStickerExif(animNamed)?.['sticker-pack-na
 const animStreams = JSON.parse((await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json',
   await (async () => { const p = './tmp-sticker/anim-check.webp'; await fsp.writeFile(p, animNamed); return p; })()])).stdout).streams || [];
 ok('tetap tanpa audio', animStreams.filter((s) => s.codec_type === 'audio').length === 0);
+// Pillow juga harus bisa buka animasi bernama (WhatsApp pakai decoder serupa)
+{
+  const p = './tmp-sticker/anim-named.webp';
+  await fsp.writeFile(p, animNamed);
+  const py = `
+from PIL import Image
+im = Image.open('tmp-sticker/anim-named.webp'); im.load()
+print(im.size, getattr(im, 'n_frames', 1))
+`;
+  await fsp.writeFile('./tmp-sticker/check_anim.py', py);
+  const r = await exec('python', ['./tmp-sticker/check_anim.py']).catch((e) => ({ stdout: 'gagal: ' + (e.stdout || e.message) }));
+  const out = r.stdout.trim();
+  ok('Pillow buka animasi bernama (512x512, >1 frame)', /^\(512, 512\) [2-9]|^\(512, 512\) \d{2,}/.test(out), out);
+  await fsp.unlink(p).catch(() => {});
+}
 ok('ukuran animasi + nama masih < 1MB', animNamed.length < 1024 * 1024, `${Math.round(animNamed.length / 1024)}KB`);
 
+for (const f of variantFiles) await fsp.unlink(f).catch(() => {});
 await fsp.unlink(src).catch(() => {});
 await fsp.unlink(anim.path).catch(() => {});
 await fsp.unlink('./tmp-sticker/anim-check.webp').catch(() => {});
