@@ -6,3 +6,4 @@ sticker-bot.log
 .env
 *.log
 cookies/
+data/

@@ -15,6 +15,7 @@ import Pino from 'pino';
 import { createAudioSticker } from './lib/audio-sticker.js';
 import { sendDownloadedMedia } from './lib/downloader.js';
 import { buildMediaTarget, mediaSizeHint } from './lib/media-target.js';
+import { buildStickerExif, setWebpExif, cleanName, parseNameCommand } from './lib/sticker-exif.js';
 
 const AUTH_DIR = './auth-sticker';
 const TMP_DIR = './tmp-sticker';
@@ -69,6 +70,11 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 • *.s pad* / *.s fit* — padding transparan
 • *.s crop* / *.s cover* — potong penuh 512×512
 • video → stiker gerak *tanpa audio* (maks 6 detik)
+
+🏷️ *NAMA STIKER*
+• *.s nama <teks>* — nama pack
+• *.s author <teks>* — nama pembuat
+• *.s nama* — lihat · *.s reset* — hapus
 
 🔊 *STIKER BER-AUDIO*
 • *.sa* — reply video → stiker gerak + suara asli
@@ -189,6 +195,8 @@ const S_USAGE = `🎨 *STIKER (.s)*
 • kirim foto/video + caption *.s*
 • *.s <link gambar/video>*
 • *.s pad* (default, isi utuh) / *.s crop* (potong penuh)
+• *.s nama <teks>* — kasih nama pack stiker
+• *.s author <teks>* — nama pembuat · *.s reset* — hapus nama
 
 Video dipotong maks 6 detik, maks ${MAX_VIDEO_BYTES / 1048576}MB.`;
 
@@ -200,6 +208,44 @@ const DL_USAGE = `📥 *DOWNLOAD MEDIA*
 Carousel IG ikut semua (maks 10 file). Maks 60MB per file.`;
 
 const downloading = new Set(); // satu proses download per chat
+
+// ---------- nama stiker per chat ----------
+// disimpan di file biar nggak hilang saat bot restart
+const NAMES_FILE = './data/sticker-names.json';
+let stickerNames = {};
+try {
+  stickerNames = JSON.parse(fs.readFileSync(NAMES_FILE, 'utf8')) || {};
+} catch { stickerNames = {}; }
+
+function saveNames() {
+  try {
+    fs.mkdirSync('./data', { recursive: true });
+    fs.writeFileSync(NAMES_FILE, JSON.stringify(stickerNames, null, 2));
+  } catch (e) {
+    console.error('[!] gagal simpan nama stiker:', e.message);
+  }
+}
+
+// tempel nama pack ke webp (foto maupun video). kalau gagal, stiker tetap dikirim.
+function applyStickerName(buf, jid) {
+  const meta = stickerNames[jid];
+  if (!meta?.pack) return buf;
+  try {
+    return setWebpExif(buf, buildStickerExif(meta));
+  } catch (e) {
+    console.error('[!] exif nama gagal:', e.message);
+    return buf;
+  }
+}
+
+const NAME_USAGE = `🏷️ *NAMA STIKER*
+─────────────
+• *.s nama <teks>* — nama pack (muncul saat stiker disimpan)
+• *.s author <teks>* — nama pembuat (opsional)
+• *.s nama* — lihat nama aktif
+• *.s reset* — hapus nama
+Nama berlaku untuk stiker berikutnya di chat ini.`;
+
 
 // gabungkan audio baru dengan foto yang sudah disimpan di sesi
 async function mergeAudioWithSession(sock, jid, audioTarget, session) {
@@ -619,6 +665,46 @@ async function start() {
         if (parts[1] === 'crop' || parts[1] === 'cover') mode = 'cover';
         else if (parts[1] === 'pad' || parts[1] === 'fit') mode = 'pad';
 
+        // ---------- nama stiker: .s nama <teks> / .s author <teks> / .s reset ----------
+        const nameCmd = parseNameCommand(parts);
+        // kalau ada media/link di pesan yang sama, nama diset lalu media itu langsung diproses
+        const hasMediaNow = !!buildMediaTarget(msg) || /https?:\/\//i.test(body);
+
+        if (nameCmd?.action === 'show' || nameCmd?.action === 'authorShow') {
+          const cur = stickerNames[jid];
+          const line = nameCmd.action === 'authorShow'
+            ? (cur?.author ? `✍️ pembuat sekarang: *${cur.author}*` : '✍️ pembuat belum diset — *.s author <teks>*')
+            : (cur?.pack
+              ? `🏷️ nama pack sekarang: *${cur.pack}*${cur.author ? `\n✍️ pembuat: *${cur.author}*` : ''}\nubah: *.s nama <teks>* · hapus: *.s reset*`
+              : NAME_USAGE);
+          await sock.sendMessage(jid, { text: line }, { quoted: msg });
+          continue;
+        }
+        if (nameCmd?.action === 'pack') {
+          if (!nameCmd.value) {
+            await sock.sendMessage(jid, { text: 'namanya kosong / nggak valid' }, { quoted: msg });
+            continue;
+          }
+          stickerNames[jid] = { ...(stickerNames[jid] || {}), pack: nameCmd.value };
+          saveNames();
+          await sock.sendMessage(jid, {
+            text: `🏷️ nama pack diset: *${nameCmd.value}*${hasMediaNow ? '\nmedia di pesan ini langsung gue jadiin stiker ↓' : '\nstiker berikutnya di chat ini pakai nama itu'}`,
+          }, { quoted: msg });
+          if (!hasMediaNow) continue;
+        }
+        if (nameCmd?.action === 'author') {
+          stickerNames[jid] = { ...(stickerNames[jid] || {}), author: nameCmd.value };
+          saveNames();
+          await sock.sendMessage(jid, { text: `✍️ pembuat diset: *${nameCmd.value || '-'}*` }, { quoted: msg });
+          if (!hasMediaNow) continue;
+        }
+        if (nameCmd?.action === 'reset') {
+          delete stickerNames[jid];
+          saveNames();
+          await sock.sendMessage(jid, { text: '🏷️ nama stiker dihapus, stiker lagi tanpa nama pack' }, { quoted: msg });
+          continue;
+        }
+
         const media = buildMediaTarget(msg);
         let buffer = null;
         let mediaType = media?.type || null;
@@ -661,8 +747,9 @@ async function start() {
             await fsp.writeFile(vPath, buffer);
             const out = await videoToStickerWebp(vPath);
             wPath = out.path;
-            await sock.sendMessage(jid, { sticker: out.buffer }, { quoted: msg });
-            console.log(`[ok] stiker video terkirim ke ${jid.split('@')[0]} (${Math.round(out.buffer.length / 1024)} KB, tanpa audio)`);
+            const named = applyStickerName(out.buffer, jid);
+            await sock.sendMessage(jid, { sticker: named }, { quoted: msg });
+            console.log(`[ok] stiker video terkirim ke ${jid.split('@')[0]} (${Math.round(named.length / 1024)} KB, tanpa audio${stickerNames[jid]?.pack ? `, nama: ${stickerNames[jid].pack}` : ''})`);
           } finally {
             fsp.unlink(vPath).catch(() => {});
             if (wPath) fsp.unlink(wPath).catch(() => {});
@@ -670,7 +757,7 @@ async function start() {
           continue;
         }
 
-        const sticker = await makeSticker(buffer, mode);
+        const sticker = applyStickerName(await makeSticker(buffer, mode), jid);
         await sock.sendMessage(jid, { sticker }, { quoted: msg });
         console.log(`[ok] stiker terkirim ke ${jid.split('@')[0]} (${Math.round(sticker.length / 1024)} KB)`);
       } catch (e) {
