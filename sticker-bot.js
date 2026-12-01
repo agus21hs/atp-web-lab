@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import Pino from 'pino';
 import { createAudioSticker } from './lib/audio-sticker.js';
+import { sendDownloadedMedia } from './lib/downloader.js';
 
 const AUTH_DIR = './auth-sticker';
 const TMP_DIR = './tmp-sticker';
@@ -78,6 +79,11 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 • *.joke* — joke random
 • *.info* — info bot
 • *.owner* — info pemilik
+
+📥 *DOWNLOAD*
+• *.dl <link>* — TikTok / IG / Pinterest
+• *.tt* / *.ig* / *.pin* — sama, langsung
+• carousel IG ikut ke-download (maks 10)
 
 🧮 *TOOLS*
 • *.calc <expr>* — kalkulator
@@ -172,6 +178,15 @@ const SA_USAGE = `🎵 *STIKER BER-AUDIO (.sa)*
 • *.sa cancel* — batalkan sesi foto
 
 Audio dipotong maks ${SA_MAX_AUDIO_SEC} detik, stiker 512×512.`;
+
+const DL_USAGE = `📥 *DOWNLOAD MEDIA*
+─────────────
+• *.dl <link>* — TikTok, Instagram, Pinterest
+• *.tt <link>* / *.ig <link>* / *.pin <link>* — langsung
+
+Carousel IG ikut semua (maks 10 file). Maks 60MB per file.`;
+
+const downloading = new Set(); // satu proses download per chat
 
 // gabungkan audio baru dengan foto yang sudah disimpan di sesi
 async function mergeAudioWithSession(sock, jid, audioTarget, session) {
@@ -467,6 +482,37 @@ async function start() {
             await sock.sendMessage(jid, { image: buf, caption: `QR: ${qrText.slice(0, 80)}` }, { quoted: msg });
           } catch (e) {
             await sock.sendMessage(jid, { text: `gagal generate QR: ${e.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- download tiktok / ig / pinterest ----------
+        if (/^\.(dl|download|tt|ig|pin|pinterest)(\s|$)/.test(lower)) {
+          const urlMatch = body.match(/https?:\/\/[^\s]+/i);
+          if (!urlMatch) {
+            await sock.sendMessage(jid, { text: DL_USAGE }, { quoted: msg });
+            continue;
+          }
+          const url = urlMatch[0].replace(/[)\].,]+$/, '');
+          if (downloading.has(jid)) {
+            await sock.sendMessage(jid, { text: '⏳ masih ada download yang jalan, tunggu bentar ya' }, { quoted: msg });
+            continue;
+          }
+          downloading.add(jid);
+          const t0 = Date.now();
+          try {
+            const res = await sendDownloadedMedia(sock, jid, url, {
+              onStatus: (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }),
+            });
+            console.log(`[ok] download ${res.platform} ${res.sent}/${res.total} file dalam ${Date.now() - t0}ms`);
+            await sock.sendMessage(jid, {
+              text: res.sent ? `✅ ${res.sent} file dari ${res.platform}` : '❌ nggak ada file yang bisa dikirim',
+            }, { quoted: msg });
+          } catch (e) {
+            console.log('[x] download gagal:', e.message);
+            await sock.sendMessage(jid, { text: `❌ ${e.message}` }, { quoted: msg });
+          } finally {
+            downloading.delete(jid);
           }
           continue;
         }

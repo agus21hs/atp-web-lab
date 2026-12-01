@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node index.js",
     "sticker": "node sticker-bot.js",
-    "test": "node test-sa.mjs && node test-send.mjs"
+    "test": "node test-sa.mjs && node test-send.mjs && node test-download.mjs"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc14",

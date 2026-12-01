@@ -21,6 +21,14 @@ Cara kerjanya: WhatsApp menyimpan audio stiker di `StickerMessage.audioMessage` 
 
 Catatan penting soal nomor field: `210` itu *tag* protobuf (26 << 3 | 2), bukan nomor field. Kalau ditulis sebagai `uint32(210<<3|2)` audionya masuk ke field 210 yang tidak dikenal client — stiker tetap muncul tapi tanpa ikon suara. Yang benar `uint32(210)` = field 26.
 
+**Download media (`.dl`)**
+- `.dl <link>` — TikTok, Instagram (reel/video), Pinterest
+- `.tt <link>` / `.ig <link>` / `.pin <link>` — sama, langsung
+- Video dikirim sebagai video, foto sebagai foto; carousel/multi-item sampai 10 file, batas 60MB per file
+- TikTok & IG lewat `yt-dlp`, Pinterest lewat metadata halaman (`og:video` / `og:image`, dinaikkan ke `/originals/`)
+- Post IG yang isinya foto doang belum bisa tanpa login — bot jawab apa adanya, bukan gagal diam-diam
+- Butuh `yt-dlp` di `C:/Users/USER/tools/yt-dlp.exe` (bisa dioverride lewat env `YTDLP_PATH`)
+
 **Menu & info**
 - `.menu` / `.help` / `.start` — daftar fitur
 - `.ping` — cek bot hidup
@@ -46,7 +54,7 @@ node sticker-bot.js
 
 Scan QR yang muncul lewat WhatsApp di nomor bot (Setelan → Perangkat tertaut → Tautkan perangkat). Sesi tersimpan di `auth-sticker/`.
 
-Butuh `ffmpeg` + `ffprobe` di PATH untuk fitur `.sa` (konversi WebP animasi dan audio Opus).
+Butuh `ffmpeg` + `ffprobe` di PATH untuk fitur `.sa` (konversi WebP animasi dan audio Opus), dan `yt-dlp` untuk fitur `.dl`.
 
 ## Tes
 
