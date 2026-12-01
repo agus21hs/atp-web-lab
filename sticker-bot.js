@@ -15,6 +15,7 @@ import Pino from 'pino';
 import { createAudioSticker } from './lib/audio-sticker.js';
 import { sendDownloadedMedia } from './lib/downloader.js';
 import { buildMediaTarget, mediaSizeHint } from './lib/media-target.js';
+import { createHd, LIMITS as HD_LIMITS } from './lib/hd.js';
 import { buildStickerExif, setWebpExif, cleanName, parseNameCommand } from './lib/sticker-exif.js';
 
 const AUTH_DIR = './auth-sticker';
@@ -92,6 +93,7 @@ const MENU_TEXT = `✨ *STICKER BOT — MENU* ✨
 
 📥 *DOWNLOAD*
 • *.dl <link>* — TikTok / IG / Pinterest
+• *.hd* — reply foto/video → hasil lebih tajam (upscale + HD)
 • *.tt* / *.ig* / *.pin* — sama, langsung
 • carousel IG ikut ke-download (maks 10)
 
@@ -211,6 +213,16 @@ const DL_USAGE = `📥 *DOWNLOAD MEDIA*
 Carousel IG ikut semua (maks 10 file). Maks 60MB per file.`;
 
 const downloading = new Set(); // satu proses download per chat
+const enhancing = new Set();   // satu proses .hd per chat
+const hd = createHd({ log: (m) => console.log(m) });
+
+const HD_USAGE = `✨ *HD — foto/video jadi lebih tajam*
+─────────────
+• reply *foto* + *.hd* → di-upscale 2x + detail dibalikin (Real-ESRGAN di GPU)
+• reply *video* + *.hd* → denoise + naik ke 720p/1080p, encode ulang
+• foto di atas 1600px nggak diperbesar, cuma dipertegas
+• video maks ${HD_LIMITS.maxVideoSeconds} detik, file maks ${Math.round(HD_LIMITS.maxInputBytes / 1048576)}MB
+hasil dikirim sebagai *file* biar nggak dikompres WhatsApp lagi.`;
 
 // ---------- nama stiker per chat ----------
 // disimpan di file biar nggak hilang saat bot restart
@@ -584,6 +596,70 @@ async function start() {
             await sock.sendMessage(jid, { text: txt }, { quoted: msg });
           } catch (e) {
             await sock.sendMessage(jid, { text: `gagal cuaca: ${e.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // ---------- .hd : foto / video jadi lebih tajam ----------
+        if (/^\.hd(\s|$)/.test(lower)) {
+          const media = buildMediaTarget(msg);
+          if (!media || !['image', 'video'].includes(media.type)) {
+            await sock.sendMessage(jid, { text: HD_USAGE }, { quoted: msg });
+            continue;
+          }
+          const hint = mediaSizeHint(media.target);
+          if (hint > HD_LIMITS.maxInputBytes) {
+            await sock.sendMessage(jid, {
+              text: `file-nya kegedean: ${Math.round(hint / 1048576)}MB (maks ${Math.round(HD_LIMITS.maxInputBytes / 1048576)}MB)`,
+            }, { quoted: msg });
+            continue;
+          }
+          if (enhancing.has(jid)) {
+            await sock.sendMessage(jid, { text: '⏳ masih ada proses .hd yang jalan, tunggu bentar ya' }, { quoted: msg });
+            continue;
+          }
+          enhancing.add(jid);
+          const t0 = Date.now();
+          let inPath = null;
+          try {
+            await sock.sendMessage(jid, {
+              text: media.type === 'image'
+                ? '⏳ diproses: upscale + pertajam (bisa 5–15 detik)…'
+                : '⏳ diproses: denoise + upscale + encode ulang, jangan spam ya…',
+            }, { quoted: msg });
+
+            const raw = await downloadMediaMessage(media.target, 'buffer', {}, {
+              logger: Pino({ level: 'silent' }),
+              reuploadRequest: sock.updateMediaMessage,
+            });
+            inPath = tmpFile(media.type === 'image' ? 'jpg' : 'mp4');
+            await fsp.writeFile(inPath, raw);
+
+            if (media.type === 'image') {
+              const r = await hd.enhancePhoto(inPath);
+              await sock.sendMessage(jid, {
+                document: r.buffer,
+                mimetype: 'image/jpeg',
+                fileName: `hd-${Date.now()}.jpg`,
+                caption: `✨ *HD* ${r.width}×${r.height} (asli ${r.original.width}×${r.original.height}) · ${r.method} · ${Math.round(r.buffer.length / 1024)}KB · ${((Date.now() - t0) / 1000).toFixed(1)}s\n_dikirim sebagai file biar WhatsApp nggak ngompres lagi_`,
+              }, { quoted: msg });
+              console.log(`[ok] hd foto ${r.original.width}x${r.original.height} -> ${r.width}x${r.height} (${r.method}) ${Date.now() - t0}ms`);
+            } else {
+              const r = await hd.enhanceVideo(inPath);
+              await sock.sendMessage(jid, {
+                document: r.buffer,
+                mimetype: 'video/mp4',
+                fileName: `hd-${Date.now()}.mp4`,
+                caption: `✨ *HD* ${r.width}×${r.height} (asli ${r.original.width}×${r.original.height}) · ${r.duration.toFixed(1)}s · ${Math.round(r.buffer.length / 1048576 * 10) / 10}MB · ${((Date.now() - t0) / 1000).toFixed(1)}s\n_dikirim sebagai file biar WhatsApp nggak ngompres lagi_`,
+              }, { quoted: msg });
+              console.log(`[ok] hd video ${r.original.width}x${r.original.height} -> ${r.width}x${r.height} ${Date.now() - t0}ms`);
+            }
+          } catch (e) {
+            console.log('[x] .hd gagal:', e.message);
+            await sock.sendMessage(jid, { text: `❌ gagal proses HD: ${e.message.split('\n')[0]}` }, { quoted: msg });
+          } finally {
+            if (inPath) fsp.unlink(inPath).catch(() => {});
+            enhancing.delete(jid);
           }
           continue;
         }

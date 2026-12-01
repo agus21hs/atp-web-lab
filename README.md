@@ -11,6 +11,17 @@ Bot WhatsApp berbasis Node.js (Baileys + sharp) untuk bikin stiker dari foto ata
 - `.s crop` / `.s cover` — penuhi kanvas 512×512 (bagian tepi terpotong)
 - `.s <url>` — bikin stiker langsung dari link gambar/video (mp4, webm)
 
+### `.hd` — foto/video jadi lebih tajam
+
+Reply foto atau video lalu kirim `.hd`:
+
+- **Foto** → Real-ESRGAN (model `realesrgan-x4plus`, jalan di GPU lewat Vulkan) naik 2x kalau sisi terpanjang < 1600px. Foto yang sudah besar cuma dipertegas tanpa diperbesar, dan hasil selalu dibatasi maks 3000px.
+- **Video** → ffmpeg: denoise `hqdn3d`, upscale lanczos ke 720p (kalau di bawah 720p) atau 1080p (kalau 720–1080p), unsharp, encode ulang `libx264 crf 19` + audio AAC 192k. Video di atas 1080p nggak diperbesar, cuma di-denoise + di-sharpen.
+- Batas: video maks 120 detik, file maks 100MB, satu proses per chat.
+- Hasil dikirim sebagai **dokumen** (bukan foto/video biasa) supaya WhatsApp nggak mengompres ulang.
+- Binary Real-ESRGAN: `C:/Users/USER/tools/realesrgan/realesrgan-ncnn-vulkan.exe`, bisa diganti lewat env `ESRGAN_PATH`. Kalau binary-nya nggak ada, foto otomatis diproses pakai ffmpeg (lanczos + unsharp), jadi fitur tetap jalan.
+- Video **tidak** pakai AI: Real-ESRGAN per frame terlalu lambat, jadi jalur video murni filter ffmpeg.
+
 **Nama stiker** (muncul saat stiker disimpan di WhatsApp):
 - `.s nama <teks>` — set nama pack untuk chat itu (bisa juga `.s pack <teks>` / `.s name <teks>`)
 - `.s author <teks>` — set nama pembuat (opsional)
