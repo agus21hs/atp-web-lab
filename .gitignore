@@ -5,3 +5,4 @@ tmp-sticker/
 sticker-bot.log
 .env
 *.log
+cookies/

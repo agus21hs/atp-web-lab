@@ -26,8 +26,10 @@ Catatan penting soal nomor field: `210` itu *tag* protobuf (26 << 3 | 2), bukan 
 - `.tt <link>` / `.ig <link>` / `.pin <link>` — sama, langsung
 - Video dikirim sebagai video, foto sebagai foto; carousel/multi-item sampai 10 file, batas 60MB per file
 - TikTok & IG lewat `yt-dlp`, Pinterest lewat metadata halaman (`og:video` / `og:image`, dinaikkan ke `/originals/`)
-- Post IG yang isinya foto doang belum bisa tanpa login — bot jawab apa adanya, bukan gagal diam-diam
-- Butuh `yt-dlp` di `C:/Users/USER/tools/yt-dlp.exe` (bisa dioverride lewat env `YTDLP_PATH`)
+- Video/reel IG lewat `yt-dlp`; post IG yang isinya **foto / carousel** jatuh ke `gallery-dl` — itu butuh sesi login
+- Foto IG (opsional): export `cookies.txt` dari browser (extension *Get cookies.txt LOCALLY*), taruh di `cookies/instagram.txt`. Dibaca tiap request, nggak perlu restart, dan file itu masuk `.gitignore` — bot nggak pernah minta password
+- Tanpa cookie, bot jawab jelas bahwa post-nya butuh login, bukan gagal diam-diam
+- Butuh `yt-dlp` di `C:/Users/USER/tools/yt-dlp.exe` (`YTDLP_PATH`) dan `gallery-dl` di venv `C:/Users/USER/tools/gdl-venv` (`GDL_PY`) untuk foto IG
 
 **Menu & info**
 - `.menu` / `.help` / `.start` — daftar fitur
